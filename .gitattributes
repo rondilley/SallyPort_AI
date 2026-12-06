@@ -1,0 +1,75 @@
+# Line endings for SallyPort.
+#
+# Policy: the repository stores LF for all text. Git converts CRLF to LF
+# when a file goes into the index. The work tree gets LF on Windows 11 and
+# on Linux, so a file has the same bytes on the two hosts (determinism,
+# invariant 5). Windows batch files are the only exception: cmd.exe needs
+# CRLF.
+#
+# This file overrides core.autocrlf on each clone.
+
+# Default: Git finds text files and stores them with LF.
+* text=auto eol=lf
+
+# Source and build files
+*.c         text eol=lf
+*.h         text eol=lf
+*.inc       text eol=lf
+*.asm       text eol=lf
+*.s         text eol=lf
+*.S         text eol=lf
+*.cmake     text eol=lf
+CMakeLists.txt text eol=lf
+*.py        text eol=lf
+*.sh        text eol=lf
+*.zig       text eol=lf
+
+# Data and documents
+*.md        text eol=lf
+*.txt       text eol=lf
+*.toml      text eol=lf
+*.json      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.csv       text eol=lf
+*.lst       text eol=lf
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+
+# Windows-only scripts: cmd.exe needs CRLF
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+*.ps1       text eol=crlf
+*.sln       text eol=crlf
+*.vcxproj   text eol=crlf
+
+# Binary: no conversion, no text diff.
+# Atari media (also in .gitignore; never commit images from the corpus)
+*.atr       binary
+*.xex       binary
+*.cas       binary
+*.car       binary
+*.rom       binary
+*.ROM       binary
+*.bin       binary
+*.com       binary
+*.bas       binary
+# Snapshots, objects, archives, pictures, audio
+*.o         binary
+*.obj       binary
+*.a         binary
+*.lib       binary
+*.exe       binary
+*.dll       binary
+*.so        binary
+*.pdb       binary
+*.zip       binary
+*.gz        binary
+*.xz        binary
+*.7z        binary
+*.png       binary
+*.webp      binary
+*.bmp       binary
+*.wav       binary
+*.pdf       binary
+*.sqlite    binary

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""test_tools.py - unit tests of tools/check_hygiene.py (TC-22) and
+tools/check_link_lines.py (OPR-05, OPR-06). Each check must fail on a bad case
+and pass on a good case. The bad cases are synthetic bytes, not real images.
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+
+import check_hygiene  # noqa: E402
+import check_link_lines  # noqa: E402
+
+
+def write(root, rel, data):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    return rel
+
+
+class HygieneTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def reasons(self, files):
+        return [r for _f, r in check_hygiene.check(self.root, files)]
+
+    def test_clean_files_pass(self):
+        f1 = write(self.root, "docs/a.md", b"# heading\nplain text\n")
+        f2 = write(self.root, "core/x.c", b"int x;\n" * 2000)
+        self.assertEqual(self.reasons([f1, f2]), [])
+
+    def test_key_file_name_fails(self):
+        f = write(self.root, "sub/openai.key.txt", b"x")
+        self.assertIn("API key file", self.reasons([f]))
+
+    def test_key_content_fails(self):
+        write(self.root, "test.key.txt", b"sk-test-0123456789abcdef0123\n")
+        f = write(self.root, "notes.md", b"leaked sk-test-0123456789abcdef0123 here\n")
+        self.assertIn("contains the text of a local key file", self.reasons([f]))
+
+    def test_image_extension_fails(self):
+        f = write(self.root, "x/game.ATR", b"text")
+        self.assertTrue(self.reasons([f])[0].startswith("Atari image extension"))
+
+    def test_cart_signature_fails(self):
+        f = write(self.root, "data/a.dat", b"CART" + b"\0" * 12 + b"\x55" * 8192)
+        self.assertIn("CART cartridge header", self.reasons([f]))
+
+    def test_xex_signature_fails(self):
+        f = write(self.root, "data/b.dat", b"\xff\xff\x00\x20\x01\x20\xea\xea")
+        self.assertIn("XEX header ($FFFF)", self.reasons([f]))
+
+    def test_atr_signature_fails(self):
+        f = write(self.root, "data/c.dat", b"\x96\x02" + b"\0" * 30)
+        self.assertIn("ATR header ($0296)", self.reasons([f]))
+
+    def test_rom_size_binary_fails(self):
+        f = write(self.root, "data/d.dat", bytes(range(256)) * 40)  # 10240 bytes
+        self.assertTrue(self.reasons([f])[0].startswith("binary file with an Atari ROM size"))
+
+    def test_rom_size_text_passes(self):
+        f = write(self.root, "docs/e.txt", b"a" * 8192)
+        self.assertEqual(self.reasons([f]), [])
+
+    def test_corpus_copy_fails(self):
+        blob = b"synthetic corpus file " * 100
+        write(self.root, "background/ROMs/sub/x.dat", blob)
+        f = write(self.root, "elsewhere/y.txt", blob)
+        self.assertIn("same bytes as a corpus file", self.reasons([f]))
+
+    def test_corpus_folder_path_fails(self):
+        f = write(self.root, "background/ROMs/z.txt", b"text\n")
+        self.assertIn("file in the corpus folder", self.reasons([f]))
+
+
+class LinkLineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.build = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def link(self, subdir, target, line):
+        d = os.path.join(self.build, subdir, "CMakeFiles", target + ".dir")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "link.txt"), "w", encoding="utf-8") as f:
+            f.write(line)
+
+    def test_clean_tree_passes(self):
+        self.link(".", "sally", "ar qc libsally.a CMakeFiles/sally.dir/core/sally_version.c.obj")
+        self.link(".", "test_version", "cc test_version.c.obj -o test_version libsally.a")
+        count, problems = check_link_lines.check(self.build)
+        self.assertEqual((count, problems), (2, []))
+
+    def test_gpl_outside_harness_fails(self):
+        self.link("tool", "sallyport", "cc main.o -o sallyport ../third_party/libatari800.a")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("GPL", problems[0][2])
+
+    def test_gpl_in_harness_passes(self):
+        self.link("harness", "sp_oracle", "cc o.o -o sp_oracle libatari800.a")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(problems, [])
+
+    def test_altirra_rom_objects_pass(self):
+        self.link(".", "sally", "ar qc libsally.a altirraos_800.c.obj altirra_basic.c.obj")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(problems, [])
+
+    def test_interpreter_in_library_fails(self):
+        self.link(".", "sally", "ar qc libsally.a bus.c.obj cpu_interp.c.obj")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("interpreter", problems[0][2])
+
+    def test_interpreter_in_output_fails(self):
+        self.link("out", "sp_out_game", "cc prog.o -o game libsally.a libsally_interp.a")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(len(problems), 1)
+
+    def test_interpreter_in_tool_passes(self):
+        self.link("tool", "sallyport", "cc main.o -o sallyport libsally.a libsally_interp.a")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(problems, [])
+
+    def test_nmake_response_file_fails(self):
+        d = os.path.join(self.build, "CMakeFiles", "sally.dir")
+        os.makedirs(d)
+        with open(os.path.join(d, "build.make"), "w") as f:
+            f.write("sally.lib:\n\tlib.exe /out:sally.lib @CMakeFiles\\sally.dir\\objects1.rsp\n")
+        with open(os.path.join(d, "objects1.rsp"), "w") as f:
+            f.write("CMakeFiles\\sally.dir\\core\\cpu_interp.c.obj\n")
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(len(problems), 1)
+
+    def test_empty_tree_fails(self):
+        self.assertEqual(check_link_lines.main([self.build]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

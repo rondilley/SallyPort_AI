@@ -1,0 +1,105 @@
+# SallyPort third-party pin list (SR-08: offline build with pinned hashes).
+#
+# Each entry gives the exact source and the SHA-256 of the downloaded file.
+# Downloads go into third_party/cache/, which .gitignore excludes.
+# "use" says where the item may go:
+#   runtime  - may link into SallyPort outputs (license must allow it)
+#   tool     - used at port time or build time, not linked into outputs
+#   harness  - test oracle or test data only; never links into outputs (AR-06, OPR-05)
+#
+# Recorded 2026-12-05 for the v0.1 entry gate (tasks/todo.md E2 to E5).
+
+[zig.windows_x86_64]
+version = "0.17.1"
+date = "2026-11-02"
+url = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip"
+sha256 = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e"
+size = 100343666
+license = "MIT"
+use = "tool"
+verified = "SHA-256 equals https://ziglang.org/download/index.json"
+
+[zig.linux_x86_64]
+version = "0.17.1"
+url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+size = 57411036
+license = "MIT"
+use = "tool"
+verified = "SHA-256 equals https://ziglang.org/download/index.json"
+
+[sdl3]
+version = "3.4.22"
+date = "2026-12-01"
+url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz"
+sha256 = "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427"
+signature_url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz.sig"
+signature_sha256 = "e90cc6e9bce77d1003d7e4a82311adb53416f242b88d8eb857bbb7931de7e97a"
+signing_key = "1528635D8053A57F77D1E08630A59377A7763BE6"  # Sam Lantinga <slouken@libsdl.org>, good signature 2026-12-05
+license = "Zlib"  # LICENSE.txt text; the file does not name the license
+use = "runtime"
+
+[atari800]
+version = "7.2.1"
+tag = "ATARI800_7_2_1"
+commit = "63a381884175e3cbfc745ff00dfb3d70d928eb50"
+date = "2026-09-13"
+url = "https://github.com/atari800/atari800/releases/download/ATARI800_7_2_1/atari800-7.2.1-src.tgz"
+sha256 = "b05b7b0932a19754eef42839aa0f04aa8a5ec1e55f51054ef3f802d83c7362f7"
+license = "GPL-2.0-or-later"
+use = "harness"  # libatari800 oracle; see docs/frame_contract.md for build flags
+
+[altirra_src]
+version = "4.40"
+url = "https://www.virtualdub.org/downloads/Altirra-4.40-src.7z"
+sha256 = "77ff8057e92c17127cc1f5b70084f11ac13d56d6c896d2439b52574deec961ca"
+license = "GPL-2.0 (emulator); all-permissive notice (src/Kernel, src/ATBasic)"
+use = "harness"  # reference for the AltirraOS 3.44 kernel and Altirra BASIC sources (E3)
+
+[mads]
+version = "2.1.9"
+url = "https://raw.githubusercontent.com/tebe6502/Mad-Assembler/2.1.9/bin/windows_x86_64/mads.exe"
+sha256 = "a3fc92080626026fdefb7b3260e2ca0315d5a8916ce13a72e4783f5b81e2c973"
+size = 275968
+license = "MIT"
+use = "tool"  # assembles AltirraOS and Altirra BASIC from source (E3); owner permission 2026-12-05
+
+[singlestep_65x02]
+repo = "https://github.com/SingleStepTests/65x02"
+commit = "2f6980a2d95757486c7bee24355c360e40e2a224"
+date = "2025-05-10"
+path = "6502/v1"  # NMOS 6502 with decimal mode (SALLY); not nes6502
+files = 256
+license = "MIT"
+use = "harness"  # TC-02 CPU test data
+
+# Embedded ROM images (IR-05). Extracted from the atari800 7.2.1 arrays in
+# src/roms/. Each array carries the Altirra all-permissive notice.
+# Byte-identical to the f64OS copies in G:\git\f64OS\disk_files\atari\altirra\.
+# Pinned version: kernel 3.11 and BASIC 1.58 (owner decision 7, 2026-12-05).
+# Reproducible: MADS 2.1.9 builds each image from atari800 7.2.1 emuos/ with the
+# emuos/Makefile commands, and the result is byte-identical (checked 2026-12-05).
+
+[rom.altirraos_800]
+version = "kernel 3.11"
+source = "atari800 7.2.1 src/roms/altirraos_800.c"
+size = 10240
+sha256 = "1bbb1d3f72017654725fc71ad6aa8ffd786637541fd49ddda3c32f7ada73db18"
+license = "Altirra all-permissive notice"
+use = "runtime"
+
+[rom.altirraos_xl]
+version = "kernel 3.11"
+source = "atari800 7.2.1 src/roms/altirraos_xl.c"
+size = 16384
+sha256 = "9de5a313fe3946f04fe236a8d3ceacb471fbed4ec5fc5db009732e1169946ccf"
+license = "Altirra all-permissive notice"
+use = "runtime"
+
+[rom.altirra_basic]
+version = "1.58"
+source = "atari800 7.2.1 src/roms/altirra_basic.c"
+size = 8192
+sha256 = "19fd64377895eb5d4414319855322dd3f860c21fdc1df9adc0e98ab72c540913"
+license = "Altirra all-permissive notice"
+use = "runtime"
