@@ -1,0 +1,19 @@
+# SallyPort harness (ARCHITECTURE section 15). Nothing here links into an
+# output. libatari800 (GPL) links only into the targets in harness/oracle.
+
+add_library(sp_common STATIC sp_common.c)
+target_include_directories(sp_common PUBLIC .)
+target_link_libraries(sp_common PUBLIC sally_interp sally_media)
+target_compile_options(sp_common PRIVATE ${SALLY_WARNINGS})
+
+# Development emulator, headless: TC-01 hashes and TC-10 speed. No GPL code.
+add_executable(sp_run sp_run.c)
+target_link_libraries(sp_run PRIVATE sp_common)
+target_compile_options(sp_run PRIVATE ${SALLY_WARNINGS})
+
+# Core side of the delay_probe compare.
+add_executable(sally_gtia_row probe/gtia_row.c)
+target_link_libraries(sally_gtia_row PRIVATE sally_interp)
+target_compile_options(sally_gtia_row PRIVATE ${SALLY_WARNINGS})
+
+add_subdirectory(oracle)

@@ -35,12 +35,66 @@ find_package(Python3 COMPONENTS Interpreter)
 
 # libsally: the hardware library. Links into outputs and into the port tool.
 # It must never contain the interpreter (AR-07, checked by check_link_lines.py).
-add_library(sally STATIC core/sally_version.c)
+add_library(sally STATIC core/sally_version.c core/bus.c core/pia.c core/antic.c
+  core/gtia.c core/reglog.c core/pokey.c core/machine.c)
 target_include_directories(sally PUBLIC core)
 target_compile_options(sally PRIVATE ${SALLY_WARNINGS})
 target_compile_definitions(sally PRIVATE SALLY_VERSION_STRING="${PROJECT_VERSION}")
 
+# sally_interp: the 6502 interpreter over core/cpu_ops.h (MR-01). Only the
+# port tool and the tests link it, never an output (AR-07, OPR-06).
+add_library(sally_interp STATIC core/cpu_interp.c)
+target_link_libraries(sally_interp PUBLIC sally)
+target_compile_options(sally_interp PRIVATE ${SALLY_WARNINGS})
+
+# sally_media: image parsers (SR-01, SR-07). Links into the port tool.
+add_library(sally_media STATIC media/cart.c media/file.c)
+target_include_directories(sally_media PUBLIC media)
+target_compile_options(sally_media PRIVATE ${SALLY_WARNINGS})
+
 enable_testing()
+
+# TC-02: SingleStepTests 65x02 "6502" set (docs/cpu_test_set.md). The data is
+# not in the repository. Without it, the test reports SKIP, not a pass.
+set(SALLY_SINGLESTEP_DIR "${PROJECT_SOURCE_DIR}/third_party/cache/singlestep-65x02/6502/v1"
+    CACHE PATH "Folder of the SingleStepTests 6502/v1 JSON files")
+add_executable(test_cpu_single_step tests/cpu_single_step.c)
+target_link_libraries(test_cpu_single_step PRIVATE sally_interp)
+target_compile_options(test_cpu_single_step PRIVATE ${SALLY_WARNINGS})
+add_test(NAME cpu_single_step COMMAND test_cpu_single_step ${SALLY_SINGLESTEP_DIR})
+set_tests_properties(cpu_single_step PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+# Reset, KIL, ANE/LXA, micro-op table and the interrupt rules CPU-07 to CPU-14.
+add_executable(test_cpu_core tests/test_cpu_core.c)
+target_link_libraries(test_cpu_core PRIVATE sally_interp)
+target_compile_options(test_cpu_core PRIVATE ${SALLY_WARNINGS})
+add_test(NAME cpu_core COMMAND test_cpu_core)
+
+# Slice S3: the 800 48K memory map, the bus and the PIA.
+add_executable(test_bus_pia tests/test_bus_pia.c)
+target_link_libraries(test_bus_pia PRIVATE sally_interp)
+target_compile_options(test_bus_pia PRIVATE ${SALLY_WARNINGS})
+add_test(NAME bus_pia COMMAND test_bus_pia)
+
+# Harness tool (not an output): the steal map of one line, for
+# tools/hrm_dma_charts.py.
+add_executable(sally_steal_map harness/probe/steal_map.c)
+target_link_libraries(sally_steal_map PRIVATE sally)
+target_compile_options(sally_steal_map PRIVATE ${SALLY_WARNINGS})
+
+# Harness tools: sp_run, sally_gtia_row, and sp_oracle (if libatari800 is
+# present). They link the interpreter; none is an output.
+add_subdirectory(harness)
+
+add_executable(test_antic tests/test_antic.c)
+target_link_libraries(test_antic PRIVATE sally_interp)
+target_compile_options(test_antic PRIVATE ${SALLY_WARNINGS})
+add_test(NAME antic COMMAND test_antic)
+
+add_executable(test_gtia tests/test_gtia.c)
+target_link_libraries(test_gtia PRIVATE sally_interp)
+target_compile_options(test_gtia PRIVATE ${SALLY_WARNINGS})
+add_test(NAME gtia COMMAND test_gtia)
 
 add_executable(test_version tests/test_version.c)
 target_link_libraries(test_version PRIVATE sally)
@@ -90,3 +144,13 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME link_lines
            COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/check_link_lines.py ${PROJECT_BINARY_DIR})
 endif()
+
+add_executable(test_pokey tests/test_pokey.c)
+target_link_libraries(test_pokey PRIVATE sally_interp)
+target_compile_options(test_pokey PRIVATE ${SALLY_WARNINGS})
+add_test(NAME pokey COMMAND test_pokey)
+
+add_executable(test_media tests/test_media.c)
+target_link_libraries(test_media PRIVATE sally_media)
+target_compile_options(test_media PRIVATE ${SALLY_WARNINGS})
+add_test(NAME media COMMAND test_media)

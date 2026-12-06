@@ -15,6 +15,12 @@
       "cacheVariables": { "CMAKE_C_COMPILER": "gcc" }
     },
     {
+      "name": "gcc-release",
+      "displayName": "gcc, optimized (Release), for speed measurements (TC-10)",
+      "inherits": "gcc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
       "name": "clang",
       "displayName": "clang (Linux)",
       "inherits": "base",
@@ -50,6 +56,7 @@
   ],
   "buildPresets": [
     { "name": "gcc", "configurePreset": "gcc" },
+    { "name": "gcc-release", "configurePreset": "gcc-release" },
     { "name": "clang", "configurePreset": "clang" },
     { "name": "zig-windows", "configurePreset": "zig-windows" },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci" },
@@ -58,6 +65,7 @@
   ],
   "testPresets": [
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true } },
+    { "name": "gcc-release", "configurePreset": "gcc-release", "output": { "outputOnFailure": true } },
     { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true } },
     { "name": "zig-windows", "configurePreset": "zig-windows", "output": { "outputOnFailure": true } },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci", "output": { "outputOnFailure": true } },

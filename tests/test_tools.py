@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""test_tools.py - unit tests of tools/check_hygiene.py (TC-22) and
-tools/check_link_lines.py (OPR-05, OPR-06). Each check must fail on a bad case
+"""test_tools.py - unit tests of tools/check_hygiene.py (TC-22),
+tools/check_link_lines.py (OPR-05, OPR-06) and the chart parser of
+tools/hrm_dma_charts.py (docs/timing_contract.md open item 10). Each check must fail on a bad case
 and pass on a good case. The bad cases are synthetic bytes, not real images.
 """
 import os
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
 
 import check_hygiene  # noqa: E402
 import check_link_lines  # noqa: E402
+import hrm_dma_charts  # noqa: E402
 
 
 def write(root, rel, data):
@@ -147,6 +149,41 @@ class LinkLineTests(unittest.TestCase):
 
     def test_empty_tree_fails(self):
         self.assertEqual(check_link_lines.main([self.build]), 1)
+
+
+def cell(color, cycle, cycles, y=135.0):
+    x1 = hrm_dma_charts.CELL_X0 + cycle * hrm_dma_charts.CELL_W
+    x2 = x1 + cycles * hrm_dma_charts.CELL_W
+    return ('<path fill-rule="evenodd" fill="rgb(%s)" fill-opacity="1" d="M %f %f L %f %f '
+            'L %f %f L %f %f Z"/>' % (color, x1, y, x2, y, x2, y - 12, x1, y - 12))
+
+
+class ChartTests(unittest.TestCase):
+    """Synthetic SVG cells, not HRM data."""
+
+    def test_row_cells(self):
+        svg = (cell("100%, 0%, 0%", 0, 1) + cell("100%, 59.999084%, 39.99939%", 1, 1) +
+               cell("100%, 0%, 0%", 2, 4) + cell("0%, 0%, 100%", 20, 1) +
+               cell("100%, 0%, 100%", 25, 1) + cell("100%, 100%, 59.999084%", 107, 1) +
+               cell("0%, 0%, 0%", 30, 1))
+        rows = hrm_dma_charts.chart_rows(svg)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r[:7], "PDPPPP.")
+        self.assertEqual(r[20], "F")
+        self.assertEqual(r[25], "R")
+        self.assertEqual(r[107], "V")
+        self.assertEqual(r[30], ".")  # black: not a cell color
+
+    def test_legend_rows_skipped(self):
+        svg = cell("0%, 0%, 100%", 30, 1, y=400.0)
+        self.assertEqual(hrm_dma_charts.chart_rows(svg), [])
+
+    def test_setups(self):
+        self.assertEqual(hrm_dma_charts.setups(0), (3, 0))
+        self.assertEqual(hrm_dma_charts.setups(7), (3, 14))
+        self.assertEqual(hrm_dma_charts.setups(8), (1, 0))
+        self.assertEqual(hrm_dma_charts.setups(16), (1, -1))
 
 
 if __name__ == "__main__":
