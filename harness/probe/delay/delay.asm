@@ -4,6 +4,7 @@
 ;   TEST 3: PRIOR = $10 write (fifth player).  TEST 4: PRIOR = $80.  TEST 5: PRIOR = $C0.
 ;   TEST 6: PRIOR $01 -> $04 write (playfield over missiles), screen data $55 (PF0).
 ;   SHIFT 1 moves the first write one cycle later.
+;   NOPS=18 gives the results in docs/timing_contract.md section 6.1 (COLBK change at $77 with SHIFT 0).
 ; Each scan line (mode E, zero data): STA WSYNC, a fixed delay, write value A to the register, restore it later.
 
 NMIEN   = $D40E

@@ -64,6 +64,20 @@ size = 275968
 license = "MIT"
 use = "tool"  # assembles AltirraOS and Altirra BASIC from source (E3); owner permission 2026-12-05
 
+# The MADS repository has no Linux binary at 2.1.9 (only bin/windows_x86_64).
+# On Linux, build mads from this source with Free Pascal (fp-compiler 3.2.x):
+#   fpc -Mdelphi -vh -O3 mads.pas
+# Owner permission for the Linux build 2026-12-05.
+[mads_src]
+version = "2.1.9"
+tag = "2.1.9"
+commit = "d05042cf508b7b438a6d0508fb9e56af8fc6b22c"
+url = "https://raw.githubusercontent.com/tebe6502/Mad-Assembler/d05042cf508b7b438a6d0508fb9e56af8fc6b22c/mads.pas"
+sha256 = "210d36409b1399a29d128b20316d977405a574011be752c1a4e1fe45d3a01f8d"
+size = 451999
+license = "MIT"
+use = "tool"  # Linux mads for the harness test programs (harness/probe/delay/delay.asm)
+
 [singlestep_65x02]
 repo = "https://github.com/SingleStepTests/65x02"
 commit = "2f6980a2d95757486c7bee24355c360e40e2a224"

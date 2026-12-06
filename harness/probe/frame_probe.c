@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "libatari800.h"
+#include "oracle_config.h"
 
 enum { W = 384, H = 240 };
 
@@ -21,11 +22,13 @@ int main(int argc, char **argv)
     char *mode = argc > 1 ? argv[1] : "-ntsc";
     int frames = argc > 2 ? atoi(argv[2]) : 300;
     const char *out = argc > 3 ? argv[3] : NULL;
-    char *args[] = { "frame_probe", mode, "-atari", "-nobasic", NULL };
+    char *args[] = { SP_ORACLE_ARGS, mode, "-atari", "-nobasic", NULL };
     input_template_t in;
     int bad = 0, first_good = -1;
 
-    if (!libatari800_init(4, args)) {
+    if (sp_oracle_cfg_check() != 0)
+        return 1;
+    if (!libatari800_init(SP_ORACLE_NARGS + 3, args)) {
         fprintf(stderr, "libatari800_init failed: %s\n", libatari800_error_message());
         return 1;
     }
