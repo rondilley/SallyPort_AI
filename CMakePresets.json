@@ -34,6 +34,12 @@
       "cacheVariables": { "ZIG_TARGET": "x86_64-windows-gnu" }
     },
     {
+      "name": "zig-windows-release",
+      "displayName": "zig cc, target Windows x86-64, optimized (Release), for speed measurements (TC-10)",
+      "inherits": "zig-windows",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
       "name": "zig-windows-ci",
       "displayName": "zig cc, target Windows x86-64, native Windows CMake (CI runner)",
       "inherits": "zig-windows",
@@ -59,6 +65,7 @@
     { "name": "gcc-release", "configurePreset": "gcc-release" },
     { "name": "clang", "configurePreset": "clang" },
     { "name": "zig-windows", "configurePreset": "zig-windows" },
+    { "name": "zig-windows-release", "configurePreset": "zig-windows-release" },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci" },
     { "name": "msvc", "configurePreset": "msvc" },
     { "name": "zig-linux", "configurePreset": "zig-linux" }
@@ -68,6 +75,7 @@
     { "name": "gcc-release", "configurePreset": "gcc-release", "output": { "outputOnFailure": true } },
     { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true } },
     { "name": "zig-windows", "configurePreset": "zig-windows", "output": { "outputOnFailure": true } },
+    { "name": "zig-windows-release", "configurePreset": "zig-windows-release", "output": { "outputOnFailure": true } },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci", "output": { "outputOnFailure": true } },
     { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
     { "name": "zig-linux", "configurePreset": "zig-linux", "output": { "outputOnFailure": true } }

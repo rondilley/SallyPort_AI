@@ -1,6 +1,11 @@
 # sp_oracle (slice S8, TC-03): links libatari800 (GPL). Built only if the
 # oracle build of docs/frame_contract.md section 1 is present.
-set(SALLY_ATARI800_BUILD "${PROJECT_SOURCE_DIR}/third_party/cache/build-libatari800-linux"
+if(WIN32)
+  set(_sally_a8_build "${PROJECT_SOURCE_DIR}/third_party/cache/build-libatari800")
+else()
+  set(_sally_a8_build "${PROJECT_SOURCE_DIR}/third_party/cache/build-libatari800-linux")
+endif()
+set(SALLY_ATARI800_BUILD "${_sally_a8_build}"
     CACHE PATH "atari800 7.2.1 libatari800 build folder")
 set(SALLY_ATARI800_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/atari800-7.2.1/src"
     CACHE PATH "atari800 7.2.1 source folder (for libatari800.h)")
@@ -11,9 +16,29 @@ if(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI8
   target_include_directories(sp_oracle PRIVATE "${PROJECT_SOURCE_DIR}/harness/probe")
   target_compile_definitions(sp_oracle PRIVATE SP_ORACLE_CFG="${PROJECT_SOURCE_DIR}/harness/probe/oracle.cfg")
   # D17: record the RANDOM values of atari800 (sp_oracle.c). atari800 is not changed.
-  target_link_options(sp_oracle PRIVATE "-Wl,--wrap=POKEY_GetByte")
-  target_link_libraries(sp_oracle PRIVATE sp_common "${SALLY_ATARI800_BUILD}/src/libatari800.a" m pthread)
-  message(STATUS "sp_oracle: using ${SALLY_ATARI800_BUILD}/src/libatari800.a")
+  set(_sally_a8_lib "${SALLY_ATARI800_BUILD}/src/libatari800.a")
+  if(WIN32)
+    # zig 0.17.1 for Windows ignores --wrap. wrap_symbol.cmake renames the
+    # symbol in a copy of the archive, with the same effect.
+    find_program(SALLY_OBJCOPY NAMES objcopy llvm-objcopy)
+    if(NOT SALLY_OBJCOPY)
+      message(FATAL_ERROR "sp_oracle: objcopy not found (needed for D17 on Windows)")
+    endif()
+    set(_sally_a8_wrapped "${CMAKE_CURRENT_BINARY_DIR}/libatari800_wrapped.a")
+    add_custom_command(OUTPUT "${_sally_a8_wrapped}"
+      COMMAND "${CMAKE_COMMAND}" "-DLIB_IN=${_sally_a8_lib}" "-DLIB_OUT=${_sally_a8_wrapped}"
+              "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/wrap_work" "-DAR=${CMAKE_AR}"
+              "-DOBJCOPY=${SALLY_OBJCOPY}" -P "${CMAKE_CURRENT_SOURCE_DIR}/wrap_symbol.cmake"
+      DEPENDS "${_sally_a8_lib}" "${CMAKE_CURRENT_SOURCE_DIR}/wrap_symbol.cmake"
+      COMMENT "libatari800 copy with POKEY_GetByte wrapped (D17)" VERBATIM)
+    add_custom_target(sp_oracle_a8 DEPENDS "${_sally_a8_wrapped}")
+    add_dependencies(sp_oracle sp_oracle_a8)
+    target_link_libraries(sp_oracle PRIVATE sp_common "${_sally_a8_wrapped}")
+  else()
+    target_link_options(sp_oracle PRIVATE "-Wl,--wrap=POKEY_GetByte")
+    target_link_libraries(sp_oracle PRIVATE sp_common "${_sally_a8_lib}" m pthread)
+  endif()
+  message(STATUS "sp_oracle: using ${_sally_a8_lib}")
 else()
   message(STATUS "sp_oracle: libatari800 not found, not built")
 endif()

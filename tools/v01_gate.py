@@ -40,8 +40,9 @@ def main(argv):
     ap.add_argument("--frames", type=int, default=18000)
     ap.add_argument("--only")
     a = ap.parse_args(argv)
-    sp_run = os.path.join(a.build, "harness", "sp_run")
-    sp_oracle = os.path.join(a.build, "harness", "oracle", "sp_oracle")
+    exe = ".exe" if os.name == "nt" else ""
+    sp_run = os.path.join(a.build, "harness", "sp_run" + exe)
+    sp_oracle = os.path.join(a.build, "harness", "oracle", "sp_oracle" + exe)
     speeds = []
     fails = 0
     for name, fname in REFERENCE:

@@ -1,0 +1,85 @@
+# SallyPort CI (OPR-02, OPR-05, OPR-06, TC-22, MR-03).
+# Each job configures, builds and tests with one CMake preset (CMakePresets.json).
+# CTest runs the version test, the build folder guard tests, the tool unit
+# tests, the hygiene check (TC-22) and the link-line check (OPR-05, OPR-06).
+# zig comes from tools/fetch_pinned.py, which checks the SHA-256 in
+# third_party/manifest.toml (SR-08).
+
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tool unit tests
+        run: python -I tests/test_tools.py
+      - name: Key and ROM hygiene (TC-22)
+        run: python -I tools/check_hygiene.py --root .
+
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [gcc, clang, zig-linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch pinned zig
+        if: matrix.preset == 'zig-linux'
+        run: python -I tools/fetch_pinned.py zig.linux_x86_64
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+      - name: No glibc symbol newer than 2.28 (IR-04)
+        if: matrix.preset == 'zig-linux'
+        run: |
+          newest=$(objdump -T build/zig-linux/test_version | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc symbol: $newest"
+          test "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1)" = "GLIBC_2.28"
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [msvc, zig-windows-ci]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch pinned zig
+        if: matrix.preset == 'zig-windows-ci'
+        run: python -I tools/fetch_pinned.py zig.windows_x86_64
+      - name: Configure, build and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ matrix.preset }}' -eq 'msvc') {
+            $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          }
+          cmake --preset ${{ matrix.preset }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build --preset ${{ matrix.preset }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --preset ${{ matrix.preset }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

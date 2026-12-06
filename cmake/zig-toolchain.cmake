@@ -39,6 +39,14 @@ set(CMAKE_SYSTEM_PROCESSOR x86_64)
 include(${CMAKE_CURRENT_LIST_DIR}/sally_build_dir_guard.cmake)
 sally_check_build_dir("${CMAKE_CURRENT_LIST_DIR}/.." "${CMAKE_BINARY_DIR}")
 
+# zig.exe writes G:/... paths in its dependency files. An msys CMake writes
+# them as harness/G:/... for a target in a subfolder, and msys make stops
+# ("multiple target patterns"). The CMake dependency scanner writes msys
+# paths. This must be set before project().
+if(CMAKE_HOST_SYSTEM_NAME MATCHES "MSYS|CYGWIN")
+  set(CMAKE_DEPENDS_USE_COMPILER FALSE)
+endif()
+
 set(_sally_wrap "${CMAKE_BINARY_DIR}/zig-wrappers")
 set(_sally_cache "${CMAKE_BINARY_DIR}/zig-cache")
 file(MAKE_DIRECTORY "${_sally_wrap}")

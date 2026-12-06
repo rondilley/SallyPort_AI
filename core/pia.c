@@ -80,13 +80,13 @@ uint8_t sally_pia_read(sally_pia *p, sally_bus *b, uint16_t addr)
     case 0:
         if (!(p->pactl & CTL_DATA))
             return p->ddra;
-        p->pactl &= (uint8_t)~(CTL_IRQ1 | CTL_IRQ2);
+        p->pactl &= (uint8_t)(~(CTL_IRQ1 | CTL_IRQ2) & 0xFFu);
         update_irq(p, b);
         return (uint8_t)((p->ora | (uint8_t)~p->ddra) & p->in_a);
     case 1:
         if (!(p->pbctl & CTL_DATA))
             return p->ddrb;
-        p->pbctl &= (uint8_t)~(CTL_IRQ1 | CTL_IRQ2);
+        p->pbctl &= (uint8_t)(~(CTL_IRQ1 | CTL_IRQ2) & 0xFFu);
         update_irq(p, b);
         return (uint8_t)((p->orb & p->ddrb) | (p->in_b & (uint8_t)~p->ddrb));
     case 2:
@@ -129,7 +129,7 @@ static uint8_t write_ctl_a(sally_pia *p, uint8_t value)
         break;
     }
     if (value & CTL_C2_OUT)
-        ctl &= (uint8_t)~CTL_IRQ2;
+        ctl &= (uint8_t)(~CTL_IRQ2 & 0xFFu);
     return (uint8_t)((ctl & (CTL_IRQ1 | CTL_IRQ2)) | (value & 0x3Fu));
 }
 
@@ -165,7 +165,7 @@ static uint8_t write_ctl_b(sally_pia *p, uint8_t value)
         break;
     }
     if (value & CTL_C2_OUT)
-        ctl &= (uint8_t)~CTL_IRQ2;
+        ctl &= (uint8_t)(~CTL_IRQ2 & 0xFFu);
     return (uint8_t)((ctl & (CTL_IRQ1 | CTL_IRQ2)) | (value & 0x3Fu));
 }
 

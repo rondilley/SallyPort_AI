@@ -21,6 +21,9 @@ option(SALLY_WERROR "Treat compiler warnings as errors" ON)
 
 if(MSVC)
   set(SALLY_WARNINGS /W4)
+  # C4996: MSVC deprecates fopen and similar C17 functions in favor of the
+  # Annex K _s forms, which gcc, clang and glibc do not have. Keep C17.
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
   if(SALLY_WERROR)
     list(APPEND SALLY_WARNINGS /WX)
   endif()
