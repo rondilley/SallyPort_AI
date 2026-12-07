@@ -5,7 +5,7 @@
 #
 # ZIG_TARGET: x86_64-windows-gnu or x86_64-linux-gnu.2.28 (glibc 2.28, IR-04).
 # ZIG_EXE: path of zig; found on PATH or in third_party/cache/zig-* if not given.
-# The file writes wrapper scripts (cc, ar, ranlib) in the build folder, because
+# The file writes wrapper scripts (cc, c++, ar, ranlib) in the build folder, because
 # CMake needs one program for each tool. The wrappers set the zig cache
 # folders, because msys make removes the environment that zig uses.
 
@@ -60,9 +60,9 @@ else()
   set(_sally_ext "")
 endif()
 
-foreach(_tool cc ar ranlib)
-  if(_tool STREQUAL "cc")
-    set(_args "cc -target ${ZIG_TARGET}")
+foreach(_tool cc c++ ar ranlib)
+  if(_tool STREQUAL "cc" OR _tool STREQUAL "c++")
+    set(_args "${_tool} -target ${ZIG_TARGET}")
   else()
     set(_args "${_tool}")
   endif()
@@ -90,6 +90,8 @@ exec \"${ZIG_EXE}\" ${_args} \"$@\"
 endforeach()
 
 set(CMAKE_C_COMPILER "${_sally_wrap}/zig-cc${_sally_ext}")
+# C++ only for third-party code that needs it (SDL3); SallyPort is C17.
+set(CMAKE_CXX_COMPILER "${_sally_wrap}/zig-c++${_sally_ext}")
 set(CMAKE_AR "${_sally_wrap}/zig-ar${_sally_ext}" CACHE FILEPATH "" FORCE)
 set(CMAKE_RANLIB "${_sally_wrap}/zig-ranlib${_sally_ext}" CACHE FILEPATH "" FORCE)
 

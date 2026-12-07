@@ -35,6 +35,7 @@ typedef struct sally_input {
     uint8_t stick[4];
     uint8_t trig[4];
     uint8_t consol;
+    uint8_t reset; /* 1 = System Reset key held (400/800 Reset NMI) */
 } sally_input;
 
 typedef struct sally_machine {

@@ -14,6 +14,7 @@
 #include "bus.h"
 #include "cpu.h"
 #include "cpu_interp.h"
+#include "antic.h"
 #include "pokey.h"
 
 static int failures;
@@ -585,6 +586,75 @@ static void test_registers(void)
     CHECK_EQ(sally_bus_read(&bus, 0xD21E), 0xF7); /* mirror of IRQST */
 }
 
+/* FR-69: the level log of each channel, and the POKEY audio registers in
+ * the register log. */
+static void test_channel_logs(void)
+{
+    static sally_audio_step s1[64], s3[64];
+    static sally_audio_log l1, l3;
+    static sally_reglog_entry entries[16];
+    static sally_reglog rlog;
+    static sally_antic antic;
+    const uint64_t T = 100;
+    l1.steps = s1;
+    l1.cap = 64;
+    l3.steps = s3;
+    l3.cap = 64;
+    l1.count = l3.count = 0;
+    sally_reglog_init(&rlog, entries, 16);
+
+    boot();
+    memset(&antic, 0, sizeof antic);
+    antic.frame = 7;
+    antic.y = 30;
+    antic.x = 40;
+    pk.antic = &antic;
+    pk.log = &rlog;
+    pk.chan_audio[2] = &l3;
+    pw(10, SKCTL, 0x03);
+    pw(11, AUDC3, 0x15); /* channel 3 volume-only, volume 5 */
+    pw(12, AUDCTL, 0x40);
+    pw(13, AUDF1, 0);
+    pw(14, AUDC1, 0xAF); /* channel 1 pure tone, volume 15 */
+    pw(T, STIMER, 0);
+    pk.chan_audio[0] = &l1; /* channel 1 from STIMER on */
+    bus.cycle = T + 30;
+    sally_pokey_sync(&pk);
+    /* Channel 3 is on with level 5 and stays on. */
+    CHECK_EQ(l3.count, 1);
+    if (l3.count >= 1)
+        CHECK_EQ(s3[0].level, 5);
+    /* Channel 1 changes between 15 and 0 each 4 cycles. */
+    CHECK(l1.count >= 4);
+    if (l1.count >= 4) {
+        unsigned k;
+        for (k = 1; k < 4; k++) {
+            CHECK_EQ(s1[k].level, s1[k - 1].level == 15 ? 0 : 15);
+            CHECK_EQ(s1[k].cycle - s1[k - 1].cycle, 4);
+        }
+    }
+    /* The mixed level is the sum of the channel levels. */
+    CHECK_EQ(pk.level, pk.chan_level[0] + 5);
+    /* Register log: SKCTL, AUDC3, AUDCTL, AUDF1, AUDC1, STIMER (6 writes),
+     * with the ANTIC position. */
+    CHECK_EQ(rlog.count, 6);
+    if (rlog.count == 6) {
+        CHECK_EQ(entries[0].addr, 0xD20F);
+        CHECK_EQ(entries[1].addr, 0xD205);
+        CHECK_EQ(entries[1].value, 0x15);
+        CHECK_EQ(entries[5].addr, 0xD209);
+        CHECK_EQ(entries[5].frame, 7);
+        CHECK_EQ(entries[5].line, 30);
+        CHECK_EQ(entries[5].cycle, 40);
+    }
+    /* IRQEN is not an audio register: not in the log. */
+    pw(T + 40, IRQEN, 0x00);
+    CHECK_EQ(rlog.count, 6);
+    pk.log = NULL;
+    pk.antic = NULL;
+    pk.chan_audio[0] = pk.chan_audio[2] = NULL;
+}
+
 int main(void)
 {
     test_random();
@@ -597,6 +667,7 @@ int main(void)
     test_keyboard();
     test_pots();
     test_audio();
+    test_channel_logs();
     test_registers();
     if (failures) {
         printf("test_pokey: %d failure(s)\n", failures);

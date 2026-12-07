@@ -321,8 +321,10 @@ static int cycle7(sally_antic *a, sally_bus *b)
     a->nmien_early = a->nmien;
     a->nmi_pending = 0;
     if (a->y == 248u) {
-        a->nmi_pending = 0x40;
-        a->nmist = (uint8_t)((a->nmist | 0x40u) & ~0x80u);
+        /* HWREF: HRM 4.8 "System Reset NMI": /RNMI held across the start
+         * of vertical blank sets NMIST bits 5 and 6 together. */
+        a->nmi_pending = (uint8_t)(a->rnmi ? 0x60u : 0x40u);
+        a->nmist = (uint8_t)((a->nmist | a->nmi_pending) & ~0x80u);
         a->ir_prev = a->ir;
         a->ir = (uint8_t)(a->ir & 0x20u);
     } else {
@@ -427,7 +429,8 @@ static int special(sally_antic *a, sally_bus *b, uint64_t cycle)
         uint8_t now, late;
         a->nmien_early2 = a->nmien;
         a->nmi_late = 0;
-        now = (uint8_t)(a->nmi_pending & a->nmien_early);
+        /* The Reset NMI ($20) cannot be masked (HRM 4.8). */
+        now = (uint8_t)(a->nmi_pending & (a->nmien_early | 0x20u));
         late = (uint8_t)(a->nmi_pending & a->nmien_early2 & ~a->nmien_early);
         if (now)
             sally_bus_assert_nmi(b, cycle);
@@ -887,4 +890,9 @@ void sally_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
     default:
         break;
     }
+}
+
+void sally_antic_set_reset_key(sally_antic *a, int held)
+{
+    a->rnmi = (uint8_t)(held != 0);
 }

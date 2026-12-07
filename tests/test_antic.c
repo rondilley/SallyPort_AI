@@ -462,6 +462,33 @@ static void test_nmires(void)
     CHECK(an.nmist == 0x5F);
 }
 
+/* HRM 2.4 and 4.8 "System Reset NMI": /RNMI held across the start of
+ * vertical blank sets NMIST bits 5 and 6 and gives an NMI that NMIEN does
+ * not mask. Bit 5 stays until NMIRES. */
+static void test_reset_nmi(void)
+{
+    boot();
+    wreg(0, 0x0E, 0x00); /* all NMIs off */
+    wreg(10, 0x0F, 0x00); /* power-on NMIST is $7F (HRM 4.2) */
+    sally_antic_set_reset_key(&an, 1);
+    run_to(CYC(248, 10)); /* held across the start of vertical blank */
+    sally_antic_set_reset_key(&an, 0);
+    CHECK(bus.nmi_edge == CYC(248, 8));
+    CHECK((an.nmist & 0x60) == 0x60);
+    bus.nmi_taken = 1;
+    run_to(CYC(261, 0));
+    CHECK(an.nmist & 0x20);
+    wreg(CYC(261, 20), 0x0F, 0x00);
+    CHECK(an.nmist == 0x1F);
+    /* Not held: VBI only, and no NMI with NMIEN off. */
+    boot();
+    wreg(0, 0x0E, 0x00);
+    wreg(10, 0x0F, 0x00);
+    run_to(CYC(248, 10));
+    CHECK(bus.nmi_edge == SALLY_NEVER);
+    CHECK((an.nmist & 0x60) == 0x40);
+}
+
 /* HRM 4.10: VCOUNT (the new value from cycle 111). */
 static void test_vcount(void)
 {
@@ -602,6 +629,7 @@ int main(void)
     test_dli_vbi();
     test_nmien_timing();
     test_nmires();
+    test_reset_nmi();
     test_vcount();
     test_wsync_basic();
     test_wsync_dma();

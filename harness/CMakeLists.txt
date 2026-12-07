@@ -16,4 +16,10 @@ add_executable(sally_gtia_row probe/gtia_row.c)
 target_link_libraries(sally_gtia_row PRIVATE sally_interp)
 target_compile_options(sally_gtia_row PRIVATE ${SALLY_WARNINGS})
 
+# Core side of the Altirra compare (tools/altirra_compare.py). No GPL code;
+# the Altirra oracle itself builds outside CMake (tools/altirra_build.py).
+add_executable(sp_rows altirra/sp_rows.c)
+target_link_libraries(sp_rows PRIVATE sp_common)
+target_compile_options(sp_rows PRIVATE ${SALLY_WARNINGS})
+
 add_subdirectory(oracle)

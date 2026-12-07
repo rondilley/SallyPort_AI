@@ -1,0 +1,168 @@
+/*
+ * sp_rows.c - core side of the Altirra compare (harness only, no GPL code).
+ * Runs the core with the interpreter and writes 240 FNV-1a 32-bit row
+ * hashes for each frame over the TC-03 window (frame buffer columns
+ * 24-359), in the same layout as the Altirra .sp_run command.
+ *
+ * Usage: sp_rows --os FILE --cart FILE --rec FILE --frames N --out FILE
+ *                [--rnd-feed FILE]
+ *
+ * --rnd-feed: a RANDOM log from the Altirra oracle (lines "R <tick> <hex>").
+ * Each RANDOM read of the core returns the next value from the log, so that
+ * the compare does not depend on the POKEY polynomial counters. The other
+ * POKEY registers stay in the core.
+ *
+ * Output: one text line "SPCORE1 <frames>", then the row hashes
+ * (little-endian uint32).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sp_common.h"
+
+#define COL_FIRST 24u
+#define COL_LAST 359u
+#define RANDOM_REG 0x0Au
+
+static sally_machine m;
+static sp_rec rec;
+static sally_cart cart;
+static uint8_t os[SALLY_OS_800_LEN];
+static sally_io_dev core_pokey;
+
+static uint8_t *feed;
+static size_t feed_n, feed_i, feed_short;
+
+static uint8_t feed_read(void *ctx, sally_bus *b, uint16_t addr)
+{
+    uint8_t v = core_pokey.read(core_pokey.ctx, b, addr);
+    (void)ctx;
+    if ((addr & 0x0Fu) == RANDOM_REG) {
+        if (feed_i < feed_n)
+            v = feed[feed_i++];
+        else
+            feed_short++;
+    }
+    return v;
+}
+
+static void feed_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
+{
+    (void)ctx;
+    core_pokey.write(core_pokey.ctx, b, addr, value);
+}
+
+static int load_feed(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char line[128];
+    size_t cap = 1u << 16;
+    if (!f) {
+        fprintf(stderr, "rnd-feed %s: cannot open\n", path);
+        return 1;
+    }
+    feed = malloc(cap);
+    if (!feed) {
+        fclose(f);
+        return 1;
+    }
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long t;
+        unsigned v;
+        if (line[0] != 'R' || sscanf(line + 1, "%llu %x", &t, &v) != 2 || v > 0xFFu)
+            continue;
+        if (feed_n == cap) {
+            uint8_t *nf = realloc(feed, cap * 2);
+            if (!nf) {
+                fclose(f);
+                return 1;
+            }
+            feed = nf;
+            cap *= 2;
+        }
+        feed[feed_n++] = (uint8_t)v;
+    }
+    fclose(f);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *os_path = NULL, *cart_path = NULL, *rec_path = NULL, *out_path = NULL, *feed_path = NULL;
+    unsigned long frames = 0, f;
+    FILE *o;
+    int i;
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--os") && i + 1 < argc)
+            os_path = argv[++i];
+        else if (!strcmp(argv[i], "--cart") && i + 1 < argc)
+            cart_path = argv[++i];
+        else if (!strcmp(argv[i], "--rec") && i + 1 < argc)
+            rec_path = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
+            frames = strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+            out_path = argv[++i];
+        else if (!strcmp(argv[i], "--rnd-feed") && i + 1 < argc)
+            feed_path = argv[++i];
+        else {
+            fprintf(stderr, "sp_rows: unknown argument %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!os_path || !cart_path || !rec_path || !out_path || frames == 0) {
+        fprintf(stderr, "usage: sp_rows --os FILE --cart FILE --rec FILE --frames N --out FILE [--rnd-feed FILE]\n");
+        return 2;
+    }
+    if (sp_load_os(os_path, os) || sp_load_cart(cart_path, &cart) || sp_rec_load(rec_path, &rec))
+        return 1;
+    if (sally_machine_power_on(&m, os, sizeof os, cart.data, cart.len, 0, sp_cpu_reset) != 0) {
+        fprintf(stderr, "sp_rows: power-on failed\n");
+        return 1;
+    }
+    if (feed_path) {
+        sally_io_dev d;
+        if (load_feed(feed_path))
+            return 1;
+        core_pokey = m.bus.io[0xD2u - SALLY_IO_FIRST_PAGE];
+        d.read = feed_read;
+        d.write = feed_write;
+        d.ctx = NULL;
+        if (sally_bus_attach(&m.bus, 0xD2u, d) != 0)
+            return 1;
+    }
+    o = fopen(out_path, "wb");
+    if (!o) {
+        fprintf(stderr, "sp_rows: cannot write %s\n", out_path);
+        return 1;
+    }
+    fprintf(o, "SPCORE1 %lu\n", frames);
+    for (f = 0; f < frames; f++) {
+        sally_input in;
+        unsigned r, c;
+        sp_rec_input(&rec, (uint32_t)f, &in);
+        sally_machine_set_input(&m, &in);
+        sally_machine_run_frame(&m, sp_cpu_step);
+        for (r = 0; r < SALLY_FB_H; r++) {
+            uint32_t h = 0x811C9DC5u;
+            uint8_t le[4];
+            for (c = COL_FIRST; c <= COL_LAST; c++) {
+                h ^= m.gtia.fb[r][c];
+                h *= 0x01000193u;
+            }
+            le[0] = (uint8_t)h;
+            le[1] = (uint8_t)(h >> 8);
+            le[2] = (uint8_t)(h >> 16);
+            le[3] = (uint8_t)(h >> 24);
+            fwrite(le, 1, 4, o);
+        }
+    }
+    if (fclose(o) != 0)
+        return 1;
+    if (feed)
+        printf("rnd-feed %zu values, %zu used, %zu reads past the end\n", feed_n, feed_i, feed_short);
+    free(feed);
+    return 0;
+}

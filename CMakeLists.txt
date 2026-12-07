@@ -51,7 +51,7 @@ target_link_libraries(sally_interp PUBLIC sally)
 target_compile_options(sally_interp PRIVATE ${SALLY_WARNINGS})
 
 # sally_media: image parsers (SR-01, SR-07). Links into the port tool.
-add_library(sally_media STATIC media/cart.c media/file.c)
+add_library(sally_media STATIC media/cart.c media/file.c media/xex.c)
 target_include_directories(sally_media PUBLIC media)
 target_compile_options(sally_media PRIVATE ${SALLY_WARNINGS})
 
@@ -89,6 +89,9 @@ target_compile_options(sally_steal_map PRIVATE ${SALLY_WARNINGS})
 # Harness tools: sp_run, sally_gtia_row, and sp_oracle (if libatari800 is
 # present). They link the interpreter; none is an output.
 add_subdirectory(harness)
+
+# Port tool (v0.2).
+add_subdirectory(tool)
 
 add_executable(test_antic tests/test_antic.c)
 target_link_libraries(test_antic PRIVATE sally_interp)
@@ -149,6 +152,13 @@ if(Python3_Interpreter_FOUND)
            COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tools/check_link_lines.py ${PROJECT_BINARY_DIR})
 endif()
 
+# Audio output of the executables (FR-53, FR-68): no SDL in sp_audio.c.
+add_executable(test_audio tests/test_audio.c platform/sp_audio.c)
+target_include_directories(test_audio PRIVATE ${PROJECT_SOURCE_DIR}/platform)
+target_link_libraries(test_audio PRIVATE sally)
+target_compile_options(test_audio PRIVATE ${SALLY_WARNINGS})
+add_test(NAME audio COMMAND test_audio)
+
 add_executable(test_pokey tests/test_pokey.c)
 target_link_libraries(test_pokey PRIVATE sally_interp)
 target_compile_options(test_pokey PRIVATE ${SALLY_WARNINGS})
@@ -158,3 +168,10 @@ add_executable(test_media tests/test_media.c)
 target_link_libraries(test_media PRIVATE sally_media)
 target_compile_options(test_media PRIVATE ${SALLY_WARNINGS})
 add_test(NAME media COMMAND test_media)
+
+# v0.2: the XEX loader trap of the outputs and the port tool (FR-33).
+add_executable(test_xex_load tests/test_xex_load.c runtime/sp_xex.c)
+target_include_directories(test_xex_load PRIVATE runtime)
+target_link_libraries(test_xex_load PRIVATE sally)
+target_compile_options(test_xex_load PRIVATE ${SALLY_WARNINGS})
+add_test(NAME xex_load COMMAND test_xex_load)

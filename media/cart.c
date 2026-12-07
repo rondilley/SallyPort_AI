@@ -87,6 +87,10 @@ const char *sally_media_error(sally_media_err e)
         return "the file read failed, or the file changed during the read";
     case SALLY_MEDIA_EARG:
         return "incorrect argument";
+    case SALLY_MEDIA_EXEX:
+        return "the XEX file is not correct: bad header, a segment end before its start, or a cut segment";
+    case SALLY_MEDIA_ESEGS:
+        return "the XEX file has too many segments";
     }
     return "unknown error";
 }

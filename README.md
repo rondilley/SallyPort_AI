@@ -110,14 +110,76 @@ These tools link the interpreter. None of them goes into an output.
 python -I tools/v01_gate.py --build build/zig-windows-release --os third_party/cache/roms_from_atari800/altirraos_800.rom --roms <ROM folder> --frames 18000
 ```
 
+The Altirra compare (Windows only) shows which emulator is correct when the core and atari800 do not agree. First, `tools/altirra_build.py` builds Altirra 4.40 with the SallyPort debugger command in `third_party/cache/altirra-4.40-sp/`. Visual Studio with the C++ tools and 7-Zip are necessary. Then `tools/altirra_compare.py` runs Altirra and `harness/sp_rows` on the 5 reference cartridges and compares the frames. Each Altirra run opens a minimized window that closes by itself. Do not close it.
+
+```
+python -I tools/altirra_build.py
+python -I tools/altirra_compare.py --build build/zig-windows-release --roms <ROM folder> --frames 18000
+```
+
 The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
+
+## Port a game (Windows, v0.2)
+
+v0.2 ports standard 8K and 16K cartridges, and XEX files that load into RAM ($0000-$BFFF), on a Windows host. Do these steps one time:
+
+1. Build the project with the `zig-windows-release` preset (refer to "Quick start").
+2. Open a Visual Studio developer shell. Build SDL3 3.4.22 as a static library with the CMake and Ninja of Visual Studio:
+
+```
+cmake -G Ninja -S third_party/cache/SDL3-3.4.22 -B build/sdl3-zig-windows -DCMAKE_TOOLCHAIN_FILE=cmake/zig-toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+cmake --build build/sdl3-zig-windows
+```
+
+3. Configure the project again, so that CMake builds the tool `build/zig-windows-release/tool/sallyport.exe`.
+
+Then port a game:
+
+```
+build/zig-windows-release/tool/sallyport.exe port <cartridge or XEX image> --out <folder>/game.exe [--rec <input recording>]...
+```
+
+The tool does these steps:
+
+1. It runs the game in the development emulator: attract mode, a scripted run, each input recording and 4 runs with seeded random input. Each run is 18000 frames (5 minutes of game time).
+2. It translates each 6502 instruction that the runs found, and an instruction at each ROM address.
+3. It compiles the C with zig cc into one executable.
+4. It runs the executable in its headless `--verify` mode for each run and for one more seeded run. It compares the hashes with the development emulator (TC-04).
+5. It writes the report `game.exe.report.txt` and `game.exe.report.json`. The work files (generated C, link response file, recordings, capture data) go into `game.exe.work/`.
+
+A port takes approximately 4 to 12 minutes. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--random-runs K`, `--seed S`, `--no-rom-scan` and `--no-verify`.
+
+Keys in the executable (F1 shows them):
+
+| Key | Function |
+|---|---|
+| Arrows | Joystick |
+| Left Ctrl, Space or Z | Fire button |
+| F2 or Enter | START |
+| F3, F4 | SELECT, OPTION |
+| F5 | Atari Reset key |
+| Letters, digits, punctuation, Shift, Right Ctrl | Atari keyboard (not Space, Z and P) |
+| Right Alt + Space, Z or P | Atari Space, Z or P key |
+| Pause | Atari Break key |
+| F6 | Audio stage 1 on and off |
+| F7 | CRT scan lines on and off |
+| F8 | Scale mode |
+| F9 | Cold restart |
+| F11 or Alt+Enter | Full screen |
+| P | Pause |
+| Esc | Quit |
+
+A gamepad also operates: the D-pad or the left stick is the joystick, A is fire, Start is START, Back is SELECT and X is OPTION. The executable pauses when its window is not active. The option `--run-in-background` stops this pause. The option `--about` shows the image SHA-256 and the notices.
+
+Each executable contains translated game code. It is only for the owner of the game image (OPR-04).
 
 ## Status
 
 - Version: none. Milestone v0.1. Slices S2 to S9 operate on Linux and on Windows.
-- The v0.1 gate is open. TC-02, TC-10 (on Linux), TC-22 and TC-32 pass. TC-01 passes on each system, and the hashes are the same on Linux and Windows. TC-03 does not pass against atari800. An Altirra run must find which emulator is correct.
+- The v0.1 gate is open. TC-02, TC-10 (on Linux), TC-22 and TC-32 pass. TC-01 passes on Windows with the current input records. The Linux run with these records is not done.
+- TC-03 passes with the flag "oracle disagreement: atari800" (owner decision, 2026-12-06). The 5 reference cartridges have frames that differ from atari800. Altirra 4.40 agrees with the core on all 18000 frames of each cartridge.
 - Slice S1 is complete only when CI passes on Windows and Linux.
-- Nothing plays at this time. The window, the translator and the audio output come in v0.2.
+- v0.2 is in progress. The port tool makes Windows executables for the 5 reference cartridges and for Joust (XEX), and co-simulation (TC-04) passes for each. The gate items that are not done are in `tasks/todo.md`.
 
 ## Legal
 

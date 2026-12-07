@@ -4,12 +4,15 @@
 Reads the link commands that CMake writes for each target in
 <build>/**/CMakeFiles/<target>.dir/: link.txt (Unix and MinGW Makefiles), or
 build.make (NMake Makefiles), and the response files (*.rsp) that they use.
+It also reads the compiler response file of each port (<out>.work/link.rsp,
+written by sallyport port) under BUILD_DIR, and each file given with
+--port-rsp. A port response file is an output link line.
 Fails (exit 1) if:
   - a target outside harness/ links libatari800 or a different GPL library (OPR-05);
   - the hardware library, the runtime or an output links the 6502 interpreter
     (cpu_interp, libsally_interp) (OPR-06, AR-07).
 
-Usage: check_link_lines.py BUILD_DIR
+Usage: check_link_lines.py BUILD_DIR [--port-rsp FILE]...
 """
 import os
 import re
@@ -56,9 +59,34 @@ def is_output(target):
     return target in OUTPUT_TARGETS or target.startswith(OUTPUT_PREFIX)
 
 
-def check(build_dir):
+def find_port_rsp(build_dir):
+    """Yield the response files of ports: link.rsp in a folder that ends with .work."""
+    for dirpath, _dirs, names in os.walk(build_dir):
+        if dirpath.endswith(".work") and "link.rsp" in names:
+            yield os.path.join(dirpath, "link.rsp")
+
+
+def check_port_rsp(path):
+    """Problems of one port link line (an output executable)."""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        line = f.read()
+    name = os.path.basename(os.path.dirname(path)) or path
+    problems = []
+    for pat in GPL_PATTERNS:
+        if pat.search(line):
+            problems.append((name, path, "GPL code on the link line (%s)" % pat.pattern))
+            break
+    if INTERP_PATTERN.search(line):
+        problems.append((name, path, "6502 interpreter on an output link line"))
+    return problems
+
+
+def check(build_dir, port_rsp=()):
     problems = []
     count = 0
+    for path in list(find_port_rsp(build_dir)) + list(port_rsp):
+        count += 1
+        problems += check_port_rsp(path)
     for target, rel, paths in find_link_files(build_dir):
         count += 1
         line = ""
@@ -77,10 +105,20 @@ def check(build_dir):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1 or not os.path.isdir(argv[0]):
-        print("usage: check_link_lines.py BUILD_DIR", file=sys.stderr)
+    port_rsp = []
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--port-rsp" and i + 1 < len(argv):
+            port_rsp.append(argv[i + 1])
+            i += 2
+        else:
+            rest.append(argv[i])
+            i += 1
+    if len(rest) != 1 or not os.path.isdir(rest[0]) or not all(os.path.isfile(p) for p in port_rsp):
+        print("usage: check_link_lines.py BUILD_DIR [--port-rsp FILE]...", file=sys.stderr)
         return 2
-    count, problems = check(argv[0])
+    count, problems = check(rest[0], port_rsp)
     for target, rel, reason in problems:
         print("LINK FAIL: target %s (%s): %s" % (target, rel or ".", reason))
     print("link lines: %d targets checked, %d problems" % (count, len(problems)))

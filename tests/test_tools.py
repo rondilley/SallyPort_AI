@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """test_tools.py - unit tests of tools/check_hygiene.py (TC-22),
-tools/check_link_lines.py (OPR-05, OPR-06) and the chart parser of
-tools/hrm_dma_charts.py (HRM 4.14 DMA charts). Each check must fail on a bad case
-and pass on a good case. The bad cases are synthetic bytes, not real images.
+tools/check_link_lines.py (OPR-05, OPR-06), the chart parser of
+tools/hrm_dma_charts.py (HRM 4.14 DMA charts), and the compare and source-edit
+functions of tools/altirra_compare.py and tools/altirra_build.py. Each check
+must fail on a bad case and pass on a good case. The bad cases are synthetic bytes, not real images.
 """
 import os
 import sys
@@ -15,6 +16,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
 import check_hygiene  # noqa: E402
 import check_link_lines  # noqa: E402
 import hrm_dma_charts  # noqa: E402
+import altirra_build  # noqa: E402
+import altirra_compare  # noqa: E402
 
 
 def write(root, rel, data):
@@ -137,6 +140,34 @@ class LinkLineTests(unittest.TestCase):
         _count, problems = check_link_lines.check(self.build)
         self.assertEqual(problems, [])
 
+    def port_rsp(self, lines):
+        d = os.path.join(self.build, "game.exe.work")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "link.rsp")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
+
+    def test_port_rsp_clean_passes(self):
+        self.port_rsp(["-target", "x86_64-windows-gnu", '"g:/b/game.c"', '"g:/b/libsally.a"', '"g:/b/libSDL3.a"'])
+        count, problems = check_link_lines.check(self.build)
+        self.assertEqual((count, problems), (1, []))
+
+    def test_port_rsp_interpreter_fails(self):
+        # TC-14: a cpu_interp entry on an output link line must fail.
+        self.port_rsp(['"g:/b/game.c"', '"g:/b/libsally.a"', '"g:/b/core/cpu_interp.c"'])
+        _count, problems = check_link_lines.check(self.build)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("interpreter", problems[0][2])
+
+    def test_port_rsp_argument_fails(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        path = os.path.join(other.name, "x.rsp")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('"libsally_interp.a"\n')
+        self.assertEqual(check_link_lines.main([self.build, "--port-rsp", path]), 1)
+
     def test_nmake_response_file_fails(self):
         d = os.path.join(self.build, "CMakeFiles", "sally.dir")
         os.makedirs(d)
@@ -184,6 +215,46 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(hrm_dma_charts.setups(7), (3, 14))
         self.assertEqual(hrm_dma_charts.setups(8), (1, 0))
         self.assertEqual(hrm_dma_charts.setups(16), (1, -1))
+
+
+class AltirraToolTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def rows_file(self, name, frames):
+        import struct
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as f:
+            f.write(b"SPCORE1 %d\n" % len(frames))
+            for fr in frames:
+                f.write(struct.pack("<240I", *fr))
+        return path
+
+    def test_compare_uses_offset_one(self):
+        a = tuple([1] * 240)
+        b = tuple([2] * 240)
+        core = altirra_compare.load_rows(self.rows_file("c", [a, b, a]))[1]
+        alt = altirra_compare.load_rows(self.rows_file("a", [b, a, b, a]))[1]
+        self.assertEqual(altirra_compare.compare(core, alt), (3, []))
+        alt_bad = altirra_compare.load_rows(self.rows_file("x", [b, a, a, a]))[1]
+        self.assertEqual(altirra_compare.compare(core, alt_bad), (3, [1]))
+
+    def test_runs(self):
+        self.assertEqual(altirra_compare.runs([3, 4, 5, 9, 11, 12]), [[3, 5], [9, 9], [11, 12]])
+        self.assertEqual(altirra_compare.runs([]), [])
+
+    def test_edit_keeps_crlf_and_needs_one_match(self):
+        path = os.path.join(self.tmp.name, "f.cpp")
+        with open(path, "wb") as f:
+            f.write(b"a\r\nfoo\r\nb\r\n")
+        altirra_build.edit(path, "foo\n", "bar\nbaz\n")
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"a\r\nbar\r\nbaz\r\nb\r\n")
+        with self.assertRaises(SystemExit):
+            altirra_build.edit(path, "missing\n", "x\n")
 
 
 if __name__ == "__main__":

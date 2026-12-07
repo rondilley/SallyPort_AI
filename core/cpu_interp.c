@@ -9,26 +9,10 @@
 
 #include "cpu_ops.h"
 
-/* HWREF: Altirra HRM 3.4 "Overlapping interrupts" (the reset sequence is the
- * interrupt sequence with reads in place of the three stack writes). */
+/* HWREF: Altirra HRM 3.4 "Overlapping interrupts" (SP_RESET in cpu_ops.h). */
 void sally_cpu_reset(sally_cpu *c, sally_bus *b)
 {
-    uint8_t lo;
-    c->halted = 0;
-    c->irq_pend = 0;
-    c->nmi_pend = 0;
-    b->repoll_at = SALLY_NEVER;
-    SP_C_DUMMY_PC;
-    SP_C_DUMMY_PC;
-    SP_C_DUMMY_STACK;
-    c->s = (uint8_t)(c->s - 1);
-    SP_C_DUMMY_STACK;
-    c->s = (uint8_t)(c->s - 1);
-    SP_C_DUMMY_STACK;
-    c->s = (uint8_t)(c->s - 1);
-    c->p |= SP_FLAG_I;
-    lo = SP_RD(SP_VEC_RESET);
-    c->pc = (uint16_t)(lo | (SP_RD(SP_VEC_RESET + 1u) << 8));
+    SP_RESET;
 }
 
 void sally_cpu_step(sally_cpu *c, sally_bus *b)

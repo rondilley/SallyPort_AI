@@ -7,6 +7,8 @@
  */
 #include "pokey.h"
 
+#include "antic.h"
+
 #include <string.h>
 
 /* IRQST and IRQEN bits (HRM chapter 14, IRQEN and IRQST) */
@@ -103,22 +105,38 @@ static void audio_clock(sally_pokey *p, unsigned i)
         p->ff[i] = (uint8_t)((p->h17 >> i) & 1u);
 }
 
-/* HWREF: HRM 5.3 "Volume control", "Volume-only mode", "High-pass filter"
- * (the high-pass flip-flop is 1 when the filter is off, and the XOR stays).
- * Linear sum: the non-linear mixer of HRM 5.3 is not in this model. */
+/* The output level of channel i: its volume if its output is 1, else 0.
+ * HWREF: HRM 5.3 "Volume control", "Volume-only mode", "High-pass filter"
+ * (the high-pass flip-flop is 1 when the filter is off, and the XOR stays). */
+static uint8_t channel_level(const sally_pokey *p, unsigned i)
+{
+    unsigned o;
+    if (p->audc[i] & 0x10u)
+        o = 1u;
+    else
+        o = (unsigned)p->ff[i] ^ (i < 2 ? (unsigned)p->hp[i] : 0u);
+    return (uint8_t)(o ? (p->audc[i] & 0x0Fu) : 0u);
+}
+
+/* Linear sum of the channel levels. The non-linear mixer of HRM 5.3 is an
+ * output stage (audio stage 1), not part of this model. */
 static uint8_t compute_level(const sally_pokey *p)
 {
     unsigned i, sum = 0;
-    for (i = 0; i < 4; i++) {
-        unsigned o;
-        if (p->audc[i] & 0x10u)
-            o = 1u;
-        else
-            o = (unsigned)p->ff[i] ^ (i < 2 ? (unsigned)p->hp[i] : 0u);
-        if (o)
-            sum += p->audc[i] & 0x0Fu;
-    }
+    for (i = 0; i < 4; i++)
+        sum += channel_level(p, i);
     return (uint8_t)sum;
+}
+
+static void log_step(sally_audio_log *log, uint64_t cycle, uint8_t level)
+{
+    if (log->count < log->cap) {
+        log->steps[log->count].cycle = cycle;
+        log->steps[log->count].level = level;
+        log->count++;
+    } else {
+        log->lost++;
+    }
 }
 
 /* A timer signal on cycle c: IRQST and the audio pulse show from c + 1.
@@ -355,14 +373,15 @@ static void step(sally_pokey *p, uint64_t c)
         p->level_dirty = 0;
         if (l != p->level) {
             p->level = l;
-            if (p->audio != NULL) {
-                if (p->audio->count < p->audio->cap) {
-                    p->audio->steps[p->audio->count].cycle = c + 1u;
-                    p->audio->steps[p->audio->count].level = l;
-                    p->audio->count++;
-                } else {
-                    p->audio->lost++;
-                }
+            if (p->audio != NULL)
+                log_step(p->audio, c + 1u, l);
+        }
+        for (i = 0; i < 4; i++) {
+            uint8_t cl = channel_level(p, i);
+            if (cl != p->chan_level[i]) {
+                p->chan_level[i] = cl;
+                if (p->chan_audio[i] != NULL)
+                    log_step(p->chan_audio[i], c + 1u, cl);
             }
         }
     }
@@ -602,6 +621,8 @@ void sally_pokey_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
     sally_pokey *p = (sally_pokey *)ctx;
     unsigned r = addr & 0x0Fu;
     uint64_t w = b->cycle;
+    if (p->log != NULL && p->antic != NULL && sally_reglog_wanted((uint16_t)(0xD200u | r)))
+        sally_reglog_add(p->log, p->antic->frame, p->antic->y, p->antic->x, (uint16_t)(0xD200u | r), value);
     catch_up(p, w);
     settle(p);
     /* The write can change the next event: a full step on the next cycle

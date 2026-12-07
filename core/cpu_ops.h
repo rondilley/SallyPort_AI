@@ -598,6 +598,30 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
  * The TC-02 run skips the 12 KIL opcodes; tests/test_cpu_core.c covers them. */
 #define SP_KIL do { c->halted = 1; } while (0)
 
+/* The 7-cycle reset sequence: the interrupt sequence with reads in place of
+ * the three stack writes, then I set and the vector at $FFFC. Clears the halt
+ * state of a KIL opcode.
+ * HWREF: Altirra HRM 3.4 "Overlapping interrupts". */
+#define SP_RESET                                                               \
+    do {                                                                       \
+        uint8_t lo_;                                                           \
+        c->halted = 0;                                                         \
+        c->irq_pend = 0;                                                       \
+        c->nmi_pend = 0;                                                       \
+        b->repoll_at = SALLY_NEVER;                                            \
+        SP_C_DUMMY_PC;                                                         \
+        SP_C_DUMMY_PC;                                                         \
+        SP_C_DUMMY_STACK;                                                      \
+        c->s = (uint8_t)(c->s - 1);                                            \
+        SP_C_DUMMY_STACK;                                                      \
+        c->s = (uint8_t)(c->s - 1);                                            \
+        SP_C_DUMMY_STACK;                                                      \
+        c->s = (uint8_t)(c->s - 1);                                            \
+        c->p |= SP_FLAG_I;                                                     \
+        lo_ = SP_RD(SP_VEC_RESET);                                             \
+        c->pc = (uint16_t)(lo_ | (SP_RD(SP_VEC_RESET + 1u) << 8));             \
+    } while (0)
+
 /* ---- The opcode table ------------------------------------------------------ */
 /* X(opcode, mnemonic, cycles 2 to n). The translator stringifies the third
  * argument and emits it after SP_C_OPCODE. */

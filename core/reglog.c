@@ -37,6 +37,8 @@ int sally_reglog_wanted(uint16_t addr)
 {
     if (addr >= 0xD000u && addr <= 0xD01Bu)
         return 1; /* positions, sizes, graphics, colors, PRIOR */
+    if (addr >= 0xD200u && addr <= 0xD207u)
+        return 1; /* AUDF1-4 and AUDC1-4 (FR-69) */
     switch (addr) {
     case 0xD400u: /* DMACTL */
     case 0xD402u: /* DLISTL */
@@ -45,6 +47,9 @@ int sally_reglog_wanted(uint16_t addr)
     case 0xD405u: /* VSCROL */
     case 0xD407u: /* PMBASE */
     case 0xD409u: /* CHBASE */
+    case 0xD208u: /* AUDCTL (FR-69) */
+    case 0xD209u: /* STIMER */
+    case 0xD20Fu: /* SKCTL */
         return 1;
     default:
         return 0;

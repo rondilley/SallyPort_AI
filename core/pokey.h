@@ -32,6 +32,9 @@
 #include <stdint.h>
 
 #include "bus.h"
+#include "reglog.h"
+
+struct sally_antic;
 
 /* One change of the mixed audio level. level: the sum of the volumes of
  * the channels with output 1, 0 to 60. It is in effect from cycle on. */
@@ -92,6 +95,14 @@ typedef struct sally_pokey {
     uint8_t level;
     uint8_t level_dirty;
     sally_audio_log *audio;
+    /* FR-69: the output level of each channel (volume when its output is 1,
+     * else 0), each change with its cycle. NULL: no log. Set after power-on. */
+    sally_audio_log *chan_audio[4];
+    uint8_t chan_level[4];
+    /* FR-69: writes to AUDF1-4, AUDC1-4, AUDCTL, STIMER and SKCTL go in the
+     * register log, with the ANTIC scan position. NULL: no log. */
+    sally_reglog *log;
+    const struct sally_antic *antic;
 
     /* Keyboard (HRM 5.8) */
     uint64_t keys;        /* bit n: key with scan code n is down */

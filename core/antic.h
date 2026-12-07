@@ -16,7 +16,7 @@
  * when the sources disagree), for normal DMA. Not in this model:
  *   - "abnormal DMA" (HRM 4.12: a stop that HSCROL misses, extra DMA clock bits),
  *   - phantom P/M DMA (HRM 4.13, P/M DMA with DMACTL bit 5 only),
- *   - the Reset key NMI (HRM 4.8), light pen input, vertical sync to GTIA,
+ *   - light pen input, vertical sync to GTIA,
  *   - the "hires bug" in vertical blank (HRM 6.2 "Opening the vertical
  *     border"): GTIA gets no picture on lines 0 to 7 and 248 and after.
  *
@@ -143,6 +143,7 @@ typedef struct sally_antic {
     /* NMI */
     uint8_t nmi_pending; /* $80 DLI or $40 VBI on this line, from cycle 7 */
     uint8_t nmien_early, nmien_early2, nmi_late;
+    uint8_t rnmi;        /* the System Reset key holds /RNMI (400/800), host input */
 } sally_antic;
 
 /* Power-on state (HRM 4.2: on the 800, only power-on resets ANTIC).
@@ -166,5 +167,10 @@ void sally_antic_set_video(sally_antic *a, sally_antic_video video);
 
 uint8_t sally_antic_read(void *ctx, sally_bus *b, uint16_t addr);
 void sally_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value);
+
+/* The 400/800 System Reset key (/RNMI): held or not. Held across the start
+ * of vertical blank, it gives the Reset NMI. HWREF: HRM 2.4, 4.8 "System
+ * Reset NMI". */
+void sally_antic_set_reset_key(sally_antic *a, int held);
 
 #endif

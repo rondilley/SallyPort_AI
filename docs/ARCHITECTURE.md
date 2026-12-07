@@ -337,6 +337,18 @@ The port report gives the coverage: the captured blocks, the variants and the kn
 
 The two hash lists must agree. If they do not agree, the port stops with an error, and the port report gives the first difference. A cross-target build (for example a Linux output on a Windows host) cannot run on the host. Thus the port report marks it "not verified on target", unless the user runs the `--verify` mode on the target.
 
+**The v0.2 code (2026-12-06).** The v0.2 translator (`tool/sallyport.c`) is different from the block model above in these items:
+
+- **One C function for each 256-byte page, not for each block.** The function `pg_XX` has a `switch` on the PC with one label for each translated instruction. A transfer to an address in the same page is a `goto`. A transfer to a different page returns to the dispatcher. No translated function calls a different translated function, thus AR-03 is satisfied.
+- **The boundary check.** After each instruction, the check `SP_GEN_STOP` returns to the dispatcher in four conditions: an NMI or an IRQ is pending, the CPU is halted, a WSYNC repoll is due, or the frame is complete. The dispatcher then does the same steps as the interpreter loop. Thus interrupts occur at the same instruction boundary (FR-44).
+- **The bank key (AR-04) is always 0.** v0.2 supports only standard 8K and 16K cartridges, which have no banks.
+- **The guard for RAM code.** Each translated instruction in RAM compares the opcode in memory with the captured opcode. If they are different, the executable does the missed-code stop. A RAM address that had two opcodes during the capture is not translated (variants come at v0.4).
+- **The ROM scan.** ROM bytes cannot change. Thus the tool translates an instruction at each ROM address, after the capture and the static flow. A data byte that the tool translates has no effect, because the CPU does not run it. Then only RAM code can cause a missed-code stop.
+- **Why the ROM scan.** The owner found the problem with Defender: a jump table got to ROM code at $B485, which the capture and the static flow did not find. The cost of the ROM scan is a larger generated C file (Defender: 26704 instructions, not 7633) and a longer compile.
+- **The RAM scan (XEX ports only).** The tool also translates an instruction at each RAM address of the pages that have captured code or XEX data. The opcode comes from the RAM at the end of the attract run, where the game code is after a move (not pages 0 and 1). The guard for RAM code stops each translation that has a different opcode at run time. Thus an incorrect guess causes a missed-code stop, not an incorrect result. The option `--no-rom-scan` stops the two scans.
+- **The capture data (DR-03)** goes into `<out>.work/capture.txt`: blocks with start, length, code bytes, hash, execution count and first frame, then the writes to code bytes and the indirect targets. The capture database (FR-48) comes at v0.3.
+- **Co-simulation.** The port runs the attract mode, a scripted run, each user recording and 4 seeded random runs. It also runs one more seeded run that the capture does not use. If a hash is different, the tool writes the executable and the report, and it gives exit code 3.
+
 **How it can be incorrect.**
 
 - The translated code can be slower than the CPU budget, because each instruction uses the bus for each cycle. **Mitigation:** TC-10 and TC-11 measure the executable against NFR-01. The generator can fold the steal-map lookup for runs of cycles on one line where the generator knows the map. But it does this only after TC-04 passes with the simple form.
@@ -376,6 +388,16 @@ A trap runs native code that changes the machine state (registers, memory, cycle
 
   When the INIT code ends, it goes to that trap, and the trap continues the load. After the last segment, the loader jumps to RUNAD. This copies the DOS loader behavior without a DOS disk.
 - **Serial bus mode (FR-32).** Some titles use their own serial code. For these titles, the SIOV trap is off. The hardware library then models the POKEY serial port, the PIA command line and a disk drive with its timing. The settings probe (section 9) selects the mode.
+
+**The v0.2 code (2026-12-07).** The owner told Claude to port Joust, which the corpus has only as XEX and ATR files. Thus the XEX loader (FR-11, FR-33) is in v0.2, before the v0.3 milestone. `runtime/sp_xex.c` has the loader. The port tool (with the interpreter) and each output executable (with translated code) compile the same file.
+
+- **Start of the load.** The machine is the 800 48K with no cartridge. The AltirraOS cold start opens the screen and then starts the disk boot at DSKINV ($E453), at frame 21. The boot trap is at DSKINV.
+- **Boot variables.** The trap first sets the values of a disk boot that worked: BOOT? ($09) = 1, COLDST ($0244) = 0, and DOSINI ($0C) at the first RTS byte of the OS ROM. Joust sets DOSINI to its init code and then jumps to the OS warm start.
+
+  The OS warm start calls DOSINI only if BOOT? bit 0 is set, and it does a cold start if COLDST is not 0.
+- **Segments.** The trap writes each segment directly into RAM, with no bus cycles. After a segment that writes INITAD ($02E2), it pushes a return address to $E000 (the OS character set, never code) and starts the INIT code. The trap at $E000 continues the load. After the last segment, the trap jumps to RUNAD ($02E0), or to the start of the first segment if no segment wrote RUNAD.
+- **The same boundary.** The trap runs after the WSYNC repoll and the interrupt checks, before the opcode fetch, in the interpreter step and in the dispatcher. In the generated page functions, a trap address goes back to the dispatcher when the trap applies, and no `goto` or fall-through gets to it directly. TC-04 shows that the two paths agree.
+- **Limits.** Each segment must be in $0000-$BFFF. An ATR or CAS image gives an error. The load takes no time, thus the frames after the load are not the frames of a DOS load. For TC-03, the oracle must load at the same frame (section 19, question 16).
 
 **Source of the OS images.** The tool pins the exact AltirraOS and Altirra BASIC images that `libatari800` uses as its built-in ROMs, with a SHA-256 for each (IR-05). If the images are different, the frame compare is different at boot. The license notice goes into the "about" text of the executable.
 
@@ -505,6 +527,17 @@ The AltirraOS and Altirra BASIC notices are in the same about text.
 
 **Keyboard.** Key presses go to a queue. The runtime gives POKEY a maximum of one new key press in each set number of frames. Thus POKEY gets a press and a release that occur in one frame (f64OS lesson).
 
+**The v0.2 code (2026-12-06).** `platform/sp_sdl.c` and `platform/sp_audio.c` are different from the text above in these items:
+
+- **Scaling (FR-60).** F8 selects one of three modes: integer scale with the correct aspect (default), integer scale with square pixels, and the full window with the correct aspect. The SDL render API draws the texture into a calculated rectangle, with the pixel-art scale mode.
+- **CRT scan lines (FR-61).** The render API draws a dark band at the bottom of each Atari line (F7). The SDL GPU API is not used at v0.2.
+- **Audio stage 1 (FR-68).** A windowed-sinc step kernel (16 taps, 64 phases) puts each level change at its exact cycle. The mixer curve is a fit to the three HRM 5.3 points (sum 15, 30 and 60). The HRM gives no values for the analog filter, thus the filter is a one-pole low-pass at 15 kHz and a one-pole high-pass at 20 Hz (open item, section 19).
+
+  The unit test `test_audio` measures the alias of a 19.9 kHz square wave: -62.5 dB with stage 1, -22.0 dB with stage 1 off. F6 turns stage 1 on and off.
+- **Audio pacing.** The runtime does not change the frequency ratio of the audio stream. It keeps a maximum of 100 ms of sound in the queue and does not add more.
+- **Keys (FR-51, FR-67).** F2 or Enter is START, F3 SELECT, F4 OPTION, F5 the Reset key, and F9 a cold restart. The 400/800 Reset key gives the Reset NMI in the core (ANTIC /RNMI, HRM 2.4 and 4.8). Host letters, digits and punctuation go to the Atari key codes of HRM 5.8 Table 11. Each Atari frame gets a maximum of one key event from the queue. P pauses, F11 or Alt+Enter selects full screen, F1 shows the help and the notices.
+- **Focus (FR-55).** The option `--run-in-background` stops the pause when the window is not active.
+
 **How it can be incorrect.** The SDL render API possibly does not give exact integer scaling with aspect correction on all drivers. **Mitigation:** render to an intermediate texture at an integer scale. Then do one last aspect-correct scale with linear filtering. Do a test on the two OSes at v0.2.
 
 ---
@@ -539,6 +572,12 @@ The translated program is the content of each executable, and only a compiler ca
 
 A setup command does a check of them. No step downloads files.
 
+**The v0.2 code (2026-12-06).** The tool target `sallyport` builds only on a Windows host with zig.
+
+Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link line holds the generated C, `runtime/sp_runtime.c`, `platform/sp_sdl.c`, `platform/sp_audio.c`, `libsally.a` and a static `libSDL3.a`. The tool compiles the runtime from source on each port, not from a prebuilt library. SDL3 3.4.22 builds one time with the native CMake, Ninja and `cmake/zig-toolchain.cmake` (zig cc and zig c++, precompiled headers off) into `build/sdl3-zig-windows`.
+
+`tools/check_link_lines.py` reads each port response file in the build folder, and each file given with `--port-rsp` (TC-14). The tool also refuses to write a link line with the interpreter. A Linux output and a cross build (FR-04) are not available at v0.2 on Windows.
+
 **How it can be incorrect.**
 
 - Zig changes quickly between versions. **Mitigation:** pin one version. A toolchain update is a deliberate change with a full test run.
@@ -548,7 +587,7 @@ A setup command does a check of them. No step downloads files.
 
 ## 12. Decision: the oracle harness is a different program
 
-**Decision.** `sp-oracle` links `libatari800` and the SallyPort development emulator (hardware library plus interpreter). It gives the two the same image, settings and input recording. It compares each frame, and it compares the memory at set frames (TR-02). It writes the data for each mismatch (OR-03). A second adapter operates AltirraSDL headless through its bridge protocol for the role of timing arbiter (IR-02).
+**Decision.** `sp-oracle` links `libatari800` and the SallyPort development emulator (hardware library plus interpreter). It gives the two the same image, settings and input recording. It compares each frame, and it compares the memory at set frames (TR-02). It writes the data for each mismatch (OR-03). Altirra is the timing arbiter (IR-02, "Altirra arbiter" below).
 
 For a translated executable, the harness reads the frame hashes and memory hashes from its `--verify` mode. TC-03 applies to the translated executable from v0.2.
 
@@ -561,6 +600,12 @@ For a translated executable, the harness reads the frame hashes and memory hashe
 3. CI enforces the boundary. The link lines of the runtime and of the outputs must not contain `libatari800` or other GPL objects (OPR-05).
 
 **RANDOM values.** atari800 7.2.1 calculates RANDOM from its own horizontal position, which is 1 or 2 cycles different from the hardware cycle. For a compare, the harness records each RANDOM value that the atari800 CPU reads, and the core CPU gets the same values. On Linux, the linker flag `--wrap=POKEY_GetByte` makes the record. zig 0.17.1 for Windows does not support it, so for a Windows target `harness/oracle/wrap_symbol.cmake` renames the symbol in a copy of `libatari800.a` in the build folder (with `objcopy`). The result is the same as `--wrap`, and atari800 does not change.
+
+**Altirra arbiter.** `tools/altirra_build.py` builds Altirra 4.40 for Windows from the pinned source package. It adds one debugger command, `.sp_run` (`harness/altirra/sp_hook.inc`), and a RANDOM log. The build stays in `third_party/cache/`, which git ignores. It does not link into the port tool, the runtime or an output. The harness uses the official Windows Altirra, which IR-02 lets it use, not AltirraSDL.
+
+The command does a cold reset with zeroed RAM and no accelerations (fast boot, floating-point and SIO patches off). It applies the input record at line 0 of each frame. It writes 240 row hashes for each frame in the TC-03 window. `harness/sp_rows` writes the same hashes for the core. It gets each RANDOM value from the Altirra log, for the same cause as with atari800.
+
+`tools/altirra_compare.py` runs the two and compares the hashes. The two sides use the AltirraOS 800 kernel that the Altirra build assembles. The frame index of Altirra is the core frame index plus 1, because Altirra counts a frame at vertical blank.
 
 **Settings parity.** The harness sets the oracle to the same configuration as the port: machine model, region, OS image, BASIC condition, SIO patch mode and boot script. A test with different settings is not applicable (SUCCESS_CRITERIA section 4 item 4).
 
@@ -655,7 +700,7 @@ sallyport/
   render/          stage 1 (palette, scaling, shader); stage 2 and 3 later
   audio/           audio stages 1 to 3 (band-limited output, stereo, voices); reads the audio log and the register log only
   tool/            sallyport CLI: detect, probe, port, play, batch, report, toolchain driver
-  harness/         sp_run (core alone: hashes, speed), sp-oracle (links libatari800, never linked into outputs), compare, align, probes
+  harness/         sp_run (core alone: hashes, speed), sp-oracle (links libatari800, never linked into outputs), altirra/ (Altirra arbiter hook and sp_rows), compare, align, probes
   tests/           unit tests, cpu single-step, determinism, oracle, cosim, fuzz, perf, link-line checks
   third_party/     pinned sources and manifest.toml (SR-08)
   tools/           developer scripts (corpus_scan.py)
@@ -773,6 +818,9 @@ Note: section 8 moves the SIOV trap (FR-31) to v0.5, because k-file ATR titles b
 11. **Capture coverage for each class.** How much of the code that a player gets to does the capture find, for cartridges, XEX and k-file ATR? How many resume-capture rounds are necessary for each title (TC-12)?
 12. **Size of translated programs.** How large are the generated C, the compile time and the executable for each class? Do they stay in the SR-07 quotas?
 13. **Operand-dynamic detection and opcode changes.** How does the detection process code that changes its opcodes, not only its operands (for example code that a game generates, or a branch that the game changes)? At what number do the variants become too many?
+14. **Analog audio filter values.** The HRM (section 5.3) gives no values for the analog output filter. Audio stage 1 uses a one-pole low-pass at 15 kHz and a one-pole high-pass at 20 Hz (section 10). Measure an Atari 800, or find a source that the project can cite, and change the two values.
+15. **Port time with the ROM scan.** A Defender port took 11 minutes on the owner computer (8 runs of 18000 frames in the development emulator, a compile of 26704 instructions, and 8 verify runs). Measure each part, and find which part to make faster (NFR-04).
+16. **Oracle compare of a XEX load.** The v0.2 loader trap loads all segments at frame 21 with no bus cycles. The atari800 and Altirra loaders use a different path and time. Find an oracle mode that loads at the same frame and with the same RAM. Or, start the TC-03 compare for XEX titles at the first frame after the load.
 
 ---
 

@@ -32,8 +32,43 @@ typedef enum sally_media_err {
     SALLY_MEDIA_ECHECKSUM, /* CART checksum does not agree with the data */
     SALLY_MEDIA_EOPEN,     /* the file did not open */
     SALLY_MEDIA_EREAD,     /* read error, or the file changed during the read */
-    SALLY_MEDIA_EARG       /* incorrect argument */
+    SALLY_MEDIA_EARG,      /* incorrect argument */
+    SALLY_MEDIA_EXEX,      /* XEX: bad header, a segment end before its start, or a cut segment */
+    SALLY_MEDIA_ESEGS      /* XEX: more segments than SALLY_XEX_MAX_SEGS */
 } sally_media_err;
+
+/* Image formats, detected from the content (FR-02). */
+typedef enum sally_media_format {
+    SALLY_FMT_UNKNOWN = 0,
+    SALLY_FMT_CART, /* "CART" header */
+    SALLY_FMT_ATR,  /* $96 $02 */
+    SALLY_FMT_CAS,  /* "FUJI" chunk */
+    SALLY_FMT_XEX,  /* $FF $FF */
+    SALLY_FMT_RAW   /* raw cartridge dump (8K or 16K) */
+} sally_media_format;
+
+/* FR-02 sequence: CART header, ATR signature, CAS FUJI chunk, XEX header,
+ * then the raw cartridge size. */
+sally_media_format sally_media_detect(const uint8_t *img, size_t n);
+
+/* XEX (Atari DOS binary load file). Each segment: an optional $FF $FF, the
+ * start and end addresses (little-endian, end included), then the data. */
+#define SALLY_XEX_MAX_SEGS 512u
+
+typedef struct sally_xex_seg {
+    uint16_t start, end; /* end included */
+    uint32_t offset;     /* offset of the first data byte in the image */
+} sally_xex_seg;
+
+typedef struct sally_xex {
+    sally_xex_seg seg[SALLY_XEX_MAX_SEGS];
+    unsigned nseg;
+    size_t trailing; /* 1 to 3 bytes after the last segment (not a full header) */
+} sally_xex;
+
+/* Parses an XEX image in memory. n is checked against SALLY_QUOTA_XEX
+ * first. On an error, out is not complete. */
+sally_media_err sally_xex_parse(const uint8_t *img, size_t n, sally_xex *out);
 
 /* CART types (the CART file format of atari800 and Altirra). */
 enum { SALLY_CART_STD8 = 1, SALLY_CART_STD16 = 2 };

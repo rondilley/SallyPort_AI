@@ -35,6 +35,7 @@ int sally_machine_power_on(sally_machine *m, const uint8_t *os, size_t os_len, c
     sally_pokey_power_on(&m->pokey, &m->bus);
     if (sally_pokey_attach(&m->pokey, &m->bus) != 0)
         return -1;
+    m->pokey.antic = &m->antic;
     sally_pia_power_on(&m->pia, &m->bus);
     sally_pia_attach(&m->pia, &m->bus);
     reset_fn(&m->cpu, &m->bus);
@@ -50,7 +51,7 @@ void sally_machine_run_frame(sally_machine *m, sally_cpu_fn step_fn)
 }
 
 /* HWREF: HRM 7.1 "Joystick" (PIA port A, active low), 6.11 triggers and
- * CONSOL (GTIA). */
+ * CONSOL (GTIA), 2.4 System Reset key (ANTIC /RNMI). */
 void sally_machine_set_input(sally_machine *m, const sally_input *in)
 {
     unsigned i;
@@ -62,4 +63,5 @@ void sally_machine_set_input(sally_machine *m, const sally_input *in)
         sally_gtia_set_trigger(&m->gtia, i, in->trig[i] != 0);
     for (i = 0; i < 3; i++)
         sally_gtia_set_console(&m->gtia, i, (in->consol >> i) & 1u);
+    sally_antic_set_reset_key(&m->antic, in->reset);
 }

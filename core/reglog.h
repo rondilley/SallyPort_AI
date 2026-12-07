@@ -3,7 +3,8 @@
  * section 4).
  *
  * The log records each CPU write to the color, position, graphics, size,
- * scroll, CHBASE, PMBASE, PRIOR, DMACTL and display list registers, with
+ * scroll, CHBASE, PMBASE, PRIOR, DMACTL and display list registers, and
+ * (FR-69) each write to AUDF1-4, AUDC1-4, AUDCTL, STIMER and SKCTL, with
  * the frame, scan line and cycle of the write. The renderer (stage 2) reads
  * it. The log only records: it does not change the hardware state (AR-05).
  *
