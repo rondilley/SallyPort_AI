@@ -1,6 +1,6 @@
 /*
  * antic.h - SallyPort ANTIC: display list, DMA, NMI, WSYNC, VCOUNT
- * (ARCHITECTURE section 4, docs/timing_contract.md ANT-01 to ANT-33).
+ * (ARCHITECTURE section 4, Altirra HRM chapter 4).
  *
  * ANTIC is the clock device of the bus (bus.h). Before each CPU access, the
  * bus calls sally_antic_clock. ANTIC then does its work for each cycle up to
@@ -12,11 +12,11 @@
  * the data bus value of that cycle, so it does the fetch at the start of the
  * next cycle, after the CPU access.
  *
- * Model: Altirra 4.40 (src/Altirra/source/antic.cpp, the arbiter for timing,
- * docs/cpu_test_set.md), for normal DMA. Not in this model:
+ * Model: Altirra 4.40 (src/Altirra/source/antic.cpp, the arbiter for timing
+ * when the sources disagree), for normal DMA. Not in this model:
  *   - "abnormal DMA" (HRM 4.12: a stop that HSCROL misses, extra DMA clock bits),
  *   - phantom P/M DMA (HRM 4.13, P/M DMA with DMACTL bit 5 only),
- *   - the Reset key NMI (ANT-27), light pen input, vertical sync to GTIA,
+ *   - the Reset key NMI (HRM 4.8), light pen input, vertical sync to GTIA,
  *   - the "hires bug" in vertical blank (HRM 6.2 "Opening the vertical
  *     border"): GTIA gets no picture on lines 0 to 7 and 248 and after.
  *
@@ -97,7 +97,7 @@ typedef struct sally_antic {
     uint8_t dl_dma_in_time;   /* DMACTL bit 5 at cycle 0 */
     uint8_t dl_next;          /* low byte of the address of an LMS or jump */
     uint16_t dlist_latch;     /* display list counter at cycle 0 */
-    uint8_t missile_late;     /* missile DMA disabled on cycle 113 (ANT-11) */
+    uint8_t missile_late;     /* missile DMA disabled on cycle 113 (HRM 4.13) */
     /* GTIA loads with no P/M DMA (HRM 6.5, see special() in antic.c) */
     uint8_t phantom_pm;       /* DL DMA on, P/M DMA off at cycle 0 */
     uint8_t phantom_on;       /* phantom_pm and a DL fetch at cycle 1 */

@@ -1,5 +1,5 @@
 # sp_oracle (slice S8, TC-03): links libatari800 (GPL). Built only if the
-# oracle build of docs/frame_contract.md section 1 is present.
+# libatari800 oracle build (atari800 7.2.1 with -DNEW_CYCLE_EXACT) is present.
 if(WIN32)
   set(_sally_a8_build "${PROJECT_SOURCE_DIR}/third_party/cache/build-libatari800")
 else()
@@ -15,14 +15,15 @@ if(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI8
   target_include_directories(sp_oracle SYSTEM PRIVATE "${SALLY_ATARI800_SRC}/libatari800")
   target_include_directories(sp_oracle PRIVATE "${PROJECT_SOURCE_DIR}/harness/probe")
   target_compile_definitions(sp_oracle PRIVATE SP_ORACLE_CFG="${PROJECT_SOURCE_DIR}/harness/probe/oracle.cfg")
-  # D17: record the RANDOM values of atari800 (sp_oracle.c). atari800 is not changed.
+  # atari800 RANDOM is not cycle-exact: record the RANDOM values of atari800
+  # (sp_oracle.c) and give them to the core. atari800 is not changed.
   set(_sally_a8_lib "${SALLY_ATARI800_BUILD}/src/libatari800.a")
   if(WIN32)
     # zig 0.17.1 for Windows ignores --wrap. wrap_symbol.cmake renames the
     # symbol in a copy of the archive, with the same effect.
     find_program(SALLY_OBJCOPY NAMES objcopy llvm-objcopy)
     if(NOT SALLY_OBJCOPY)
-      message(FATAL_ERROR "sp_oracle: objcopy not found (needed for D17 on Windows)")
+      message(FATAL_ERROR "sp_oracle: objcopy not found (needed to wrap POKEY_GetByte on Windows)")
     endif()
     set(_sally_a8_wrapped "${CMAKE_CURRENT_BINARY_DIR}/libatari800_wrapped.a")
     add_custom_command(OUTPUT "${_sally_a8_wrapped}"
@@ -30,7 +31,7 @@ if(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI8
               "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/wrap_work" "-DAR=${CMAKE_AR}"
               "-DOBJCOPY=${SALLY_OBJCOPY}" -P "${CMAKE_CURRENT_SOURCE_DIR}/wrap_symbol.cmake"
       DEPENDS "${_sally_a8_lib}" "${CMAKE_CURRENT_SOURCE_DIR}/wrap_symbol.cmake"
-      COMMENT "libatari800 copy with POKEY_GetByte wrapped (D17)" VERBATIM)
+      COMMENT "libatari800 copy with POKEY_GetByte wrapped" VERBATIM)
     add_custom_target(sp_oracle_a8 DEPENDS "${_sally_a8_wrapped}")
     add_dependencies(sp_oracle sp_oracle_a8)
     target_link_libraries(sp_oracle PRIVATE sp_common "${_sally_a8_wrapped}")

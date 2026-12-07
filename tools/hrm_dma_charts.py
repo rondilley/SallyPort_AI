@@ -2,8 +2,8 @@
 
 The Altirra Hardware Reference Manual (HRM) gives the DMA cycles of each
 ANTIC mode, playfield width and HSCROL value as charts in section 4.14 (PDF
-pages 90 to 96). The text copy of the HRM does not keep them
-(docs/timing_contract.md open item 10). This tool reads the chart cells from
+pages 90 to 96). The text copy of the HRM does not keep them, and the
+repository keeps no chart data (HRM license). This tool reads the chart cells from
 the PDF that the user downloads, runs harness/probe/steal_map.c for the same
 setup, and prints each difference.
 

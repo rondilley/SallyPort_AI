@@ -5,7 +5,7 @@
  * never links into a SallyPort output (AR-06, OPR-05).
  *
  * Boots the oracle with its built-in AltirraOS and no image, runs N frames,
- * and prints the facts that docs/frame_contract.md records: frame rate,
+ * and prints the facts that the frame compare uses: frame rate,
  * frames that report an error, and the bounding box of drawn pixels.
  *
  * Usage: frame_probe [-ntsc|-pal] [frames] [out.bin]

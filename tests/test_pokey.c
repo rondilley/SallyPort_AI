@@ -2,8 +2,7 @@
  * test_pokey.c - slice S6: POKEY timers, timer IRQs, IRQEN timing, STIMER,
  * linked timers, the 15 kHz and 64 kHz clocks, initialization mode, the
  * polynomial counters and RANDOM, the keyboard scan, the pot scan, and the
- * audio level. Each test names its rule in docs/timing_contract.md (POK-xx)
- * or the HRM section. The expected cycles are the HRM examples.
+ * audio level. Each test names its rule by the HRM chapter 5 section. The expected cycles are the HRM examples.
  *
  * The machine is the flat 64K RAM map with POKEY on page $D2. Most tests
  * set the bus cycle and access the registers directly. One test runs the
@@ -80,7 +79,7 @@ static uint64_t first_irq(uint64_t from, uint64_t to, uint8_t bit)
     return 0;
 }
 
-/* POK-13, HRM 5.5 and chapter 14 RANDOM. */
+/* HRM 5.5 and chapter 14 RANDOM. */
 static void test_random(void)
 {
     static const uint8_t after00[5] = {0x80, 0x40, 0x20, 0x10, 0x88};
@@ -182,7 +181,7 @@ static void fast_timer(uint8_t n, uint64_t t)
     pw(t, STIMER, 0);
 }
 
-/* POK-03, POK-05, POK-06: HRM 5.3 "Reload timing", "STIMER preemption",
+/* HRM 5.3 "Timer period", "Reload timing", "STIMER preemption",
  * Figure 8. */
 static void test_timer_fast(void)
 {
@@ -194,7 +193,7 @@ static void test_timer_fast(void)
     fast_timer(5, T);
     CHECK_EQ(first_irq(T, T + 40, 0x01), T + 13);
 
-    /* Period 4 with AUDF1 = 0, and the 4-cycle enable rule (POK-08):
+    /* Period 4 with AUDF1 = 0, and the 4-cycle enable rule (HRM 5.7):
      * an enable on T + 9 is too late for the IRQ on T + 12, an enable on
      * T + 8 is in time. */
     fast_timer(0, T);
@@ -206,7 +205,7 @@ static void test_timer_fast(void)
     pw(T + 8, IRQEN, 0x01);
     CHECK_EQ(first_irq(T + 9, T + 40, 0x01), T + 12);
 
-    /* Disable rule (POK-08): a disable 1 cycle before the IRQ is too late,
+    /* Disable rule (HRM 5.7): a disable 1 cycle before the IRQ is too late,
      * a disable 2 cycles before is in time. */
     fast_timer(0, T);
     pw(T + 7, IRQEN, 0x00);
@@ -232,7 +231,7 @@ static void test_timer_fast(void)
     CHECK_EQ(first_irq(T, T + 40, 0x01), T + 8);
 }
 
-/* POK-04: HRM 5.3 "Linked timers", "Linked timer fire timing", Figure 8. */
+/* HRM 5.3 "Linked timers", "Linked timer fire timing", Figure 8. */
 static void test_timer_linked(void)
 {
     const uint64_t T = 100;
@@ -268,7 +267,7 @@ static void test_timer_linked(void)
     CHECK_EQ(first_irq(T + 329, T + 400, 0x02), T + 4 + 0x140 + 7);
 }
 
-/* POK-02, POK-03: HRM 5.2 "Clock reset timing" (IRQ 24 and 83 cycles after
+/* HRM 5.2 "Clock reset timing" (IRQ 24 and 83 cycles after
  * the SKCTL write), 5.3 "Timer period" ((N + 1) x 28 and x 114). */
 static void test_timer_slow(void)
 {
@@ -304,8 +303,8 @@ static void test_timer_slow(void)
     CHECK_EQ(first_irq(20, 1000, 0x01), 0);
 }
 
-/* POK-07: HRM 5.7, chapter 14 IRQEN and IRQST; the bus line and the sync
- * hook (catch-up invariant 2). */
+/* HRM 5.7, chapter 14 IRQEN and IRQST; the bus line and the sync
+ * hook (ARCHITECTURE catch-up invariant 2). */
 static void test_irq_line(void)
 {
     const uint64_t T = 100;
@@ -344,7 +343,8 @@ static void test_irq_line(void)
 
 /* A CPU program: CLI, then NOP. The timer IRQ shows on cycle F. The CPU
  * takes it after an instruction if F is on or before the second-to-last
- * cycle (POK-09, owner decision 8: 2 cycles, atari800). */
+ * cycle. HRM 5.7 gives 2 to 3 cycles from the IRQ to the sequence; the core
+ * uses 2, the atari800 value (src/cpu.c). */
 static void test_cpu_irq(void)
 {
     uint16_t a = 0x2000;
@@ -367,7 +367,7 @@ static void test_cpu_irq(void)
         sally_cpu_step(&cpu, &bus);
     CHECK_EQ(cpu.pc, 0x3000);
     /* STA STIMER writes on cycle 17, STA IRQEN on cycle 21 (in time for an
-     * IRQ on 25, POK-08). CLI is cycles 22-23. F = 17 + 8 = 25. The NOP on
+     * IRQ on 25, HRM 5.7). CLI is cycles 22-23. F = 17 + 8 = 25. The NOP on
      * 24-25 polls on 25: F is not before it. The NOP on 26-27 is the first
      * with F on or before its second-to-last cycle. The 7-cycle sequence
      * is cycles 28 to 34. */
@@ -376,7 +376,7 @@ static void test_cpu_irq(void)
     CHECK_EQ(bus.cycle, 35);
 }
 
-/* POK-11: HRM 5.8 "Scan algorithm", "Key press detection", "Keyboard
+/* HRM 5.8 "Scan algorithm", "Key press detection", "Keyboard
  * overruns", "Control/Shift/Break scan", "Keyboard debounce". */
 static void test_keyboard(void)
 {
@@ -571,7 +571,8 @@ static void test_audio(void)
     pk.audio = NULL;
 }
 
-/* HRM 5.1 (mirrors, $FF for no register), open item 8 (power-on). */
+/* HRM 5.1 (mirrors, $FF for no register) and the fixed power-on state
+ * (sally_pokey_power_on in core/pokey.h). */
 static void test_registers(void)
 {
     boot();

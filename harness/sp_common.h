@@ -13,7 +13,8 @@
 #include "machine.h"
 #include "media.h"
 
-/* Compare window (docs/frame_contract.md section 3). */
+/* Compare window: columns 24 to 359 of the 384-column buffer. atari800 does
+ * not draw columns 0 to 23 and 360 to 383 of a wide playfield. */
 #define SP_COL_FIRST 24u
 #define SP_COL_LAST 359u
 

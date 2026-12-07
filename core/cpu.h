@@ -2,7 +2,7 @@
  * cpu.h - SallyPort 6502 (SALLY) CPU state.
  *
  * The Atari CPU is an NMOS 6502 core with decimal mode.
- * HWREF: docs/cpu_test_set.md section 1, Altirra HRM 2.1 and 3.2.
+ * HWREF: Altirra HRM 2.1 and 3.2.
  *
  * The registers and the temporaries below are the complete CPU state. The
  * micro-op definition (cpu_ops.h) uses only this state and the bus, so the

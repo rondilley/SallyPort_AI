@@ -3,7 +3,7 @@
  *
  * HWREF: Altirra HRM chapter 4 (4.2 to 4.14) for each rule below. The cycle
  * details follow Altirra 4.40 src/Altirra/source/antic.cpp, the arbiter
- * where the HRM text gives no cycle (docs/timing_contract.md section 6).
+ * where the HRM text gives no cycle.
  */
 #include "antic.h"
 
@@ -66,8 +66,8 @@ static void update_font(sally_antic *a)
 /*
  * The steal map of the line from the playfield start and stop.
  * HWREF: HRM 4.14 "Playfield DMA", "Virtual DMA cycles", "Memory refresh
- * DMA", and the DMA timing charts (PDF pages 90 to 96, compared in slice S4:
- * docs/timing_contract.md open item 10).
+ * DMA", and the DMA timing charts (PDF pages 90 to 96). tools/hrm_dma_charts.py
+ * compares this steal map with the charts: no difference on a halt cycle.
  *   - Bitmap and name fetches: every fetch_step cycles from pf_start to
  *     pf_vend - 1. Character data: 3 cycles after each name fetch.
  *   - Fetches on cycles 106 to 114 are virtual.
@@ -89,7 +89,7 @@ static void update_pattern(sally_antic *a)
     if (a->pf_start >= a->pf_vend)
         text = graph = 0;
     if ((a->dmactl & 3u) == PF_OFF) {
-        /* HWREF: HRM 4.11 "Disabling playfield DMA" (ANT-19): after the start,
+        /* HWREF: HRM 4.11 "Disabling playfield DMA": after the start,
          * the fetches go on as virtual fetches. */
         if (graph)
             graph = (uint8_t)((graph & ~SALLY_DMA_HALT) | SALLY_DMA_VIRTUAL);
@@ -181,7 +181,7 @@ static void update_timing(sally_antic *a)
     update_pattern(a);
 }
 
-/* HWREF: HRM 4.11 "Dynamic changes to playfield width" (ANT-18): a start or
+/* HWREF: HRM 4.11 "Dynamic changes to playfield width": a start or
  * stop that the beam passed before the write does not change. */
 static void latch_edges(sally_antic *a)
 {
@@ -422,7 +422,7 @@ static int special(sally_antic *a, sally_bus *b, uint64_t cycle)
         bus = cycle7(a, b);
     } else if (x == 8) {
         /* HWREF: HRM 4.8 "Enabling interrupts", "Interrupt dispatch timing"
-         * (ANT-22, ANT-23): NMI at cycle 8; an enable written on cycle 7
+         * NMI at cycle 8; an enable written on cycle 7
          * gives the NMI one cycle later. */
         uint8_t now, late;
         a->nmien_early2 = a->nmien;
@@ -590,7 +590,7 @@ static void decode_slot(sally_antic *a, int s)
 }
 
 /* Sends display cycle d (color clocks 2d and 2d + 1) to pf_out.
- * HWREF: HRM 6.2 "Horizontal positions" (GTI-02: narrow $40-$BF, normal
+ * HWREF: HRM 6.2 "Horizontal positions" (narrow $40-$BF, normal
  * $30-$CF, wide to $DD, ANTIC clips the wide left edge to $2C), 4.7 (odd
  * HSCROL moves the picture 1 color clock). */
 static void push(sally_antic *a, unsigned d)
@@ -641,7 +641,8 @@ static void new_line(sally_antic *a)
         a->frame++;
         a->dl_active = 0;
     } else if (a->y >= 248u) {
-        /* HWREF: HRM 4.6 "Valid display list range" (ANT-03). */
+        /* HWREF: HRM 4.6 "Valid display list range": no display list from
+         * line 248 to the end of the frame. */
         a->dl_active = 0;
         a->dl_extra = 0;
     }
@@ -702,7 +703,7 @@ static void step(sally_antic *a, sally_bus *b)
         else
             pf_fetch(a, b, p, 0);
     }
-    /* HWREF: HRM 4.14 "Memory refresh DMA", 2.3 (ANT-07): the RAM does not
+    /* HWREF: HRM 4.14 "Memory refresh DMA", 2.3: the RAM does not
      * drive the bus during refresh, so b->data does not change. */
     a->halt = (uint8_t)(bus || (p & SALLY_DMA_HALT));
     a->next = cycle + 1u;
@@ -760,7 +761,7 @@ int sally_antic_attach(sally_antic *a, sally_bus *b)
 }
 
 /* HWREF: HRM 4.1 (only address bits 0 to 3 decode; other addresses read
- * $FF), 4.10 "VCOUNT" (ANT-05: the new value from cycle 111; $00 from
+ * $FF), 4.10 "VCOUNT" (the new value from cycle 111; $00 from
  * cycle 112 of the last line), 4.8 "Reading interrupt status". */
 uint8_t sally_antic_read(void *ctx, sally_bus *b, uint16_t addr)
 {
@@ -787,7 +788,7 @@ uint8_t sally_antic_read(void *ctx, sally_bus *b, uint16_t addr)
     }
 }
 
-/* HWREF: HRM 4.9 "WSYNC" (ANT-28 to ANT-31). RDY goes low 2 cycles after the
+/* HWREF: HRM 4.9 "WSYNC". RDY goes low 2 cycles after the
  * write (the CPU gets one more cycle) and goes high at cycle 105 of this
  * line (write on cycle 103 or before) or of the next line (104 or after).
  * The second write of a read-modify-write to WSYNC does not start a new
@@ -818,7 +819,8 @@ void sally_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
         value &= 0x3Fu;
         if (value != a->dmactl) {
             latch_edges(a);
-            /* HWREF: HRM 4.13 "P/M DMA enable timing" (ANT-11). */
+            /* HWREF: HRM 4.13 "P/M DMA enable timing": a write on
+             * cycle 113 does not stop the missile DMA of the next line. */
             if (a->x == 113u && !(value & 0x0Cu) && (a->dmactl & 0x0Cu) && a->y >= 7u && a->y < 247u)
                 a->missile_late = 1;
             a->dmactl = value;
@@ -855,7 +857,7 @@ void sally_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
         break;
     case 0x05: /* VSCROL */
         a->vscrol = (uint8_t)(value & 0x0Fu);
-        /* HWREF: HRM 4.7 (ANT-26): the end row uses VSCROL up to cycle 108. */
+        /* HWREF: HRM 4.7, 4.8: the end row uses VSCROL up to cycle 108. */
         if (a->x >= 1u && a->x < 109u)
             a->vscroll_latch = a->vscrol;
         break;
@@ -877,7 +879,7 @@ void sally_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
     case 0x0E: /* NMIEN */
         a->nmien = (uint8_t)(value & 0xC0u);
         break;
-    case 0x0F: /* NMIRES: clears the status, not a pending NMI (ANT-24) */
+    case 0x0F: /* NMIRES: clears the status, not a pending NMI (HRM 4.8) */
         a->nmist = 0x1F;
         if (a->x == 7u && a->nmi_pending)
             a->nmist |= a->nmi_pending;

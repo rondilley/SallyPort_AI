@@ -57,7 +57,8 @@ target_compile_options(sally_media PRIVATE ${SALLY_WARNINGS})
 
 enable_testing()
 
-# TC-02: SingleStepTests 65x02 "6502" set (docs/cpu_test_set.md). The data is
+# TC-02: SingleStepTests 65x02 "6502/v1" set (MIT,
+# https://github.com/SingleStepTests/65x02). The data is
 # not in the repository. Without it, the test reports SKIP, not a pass.
 set(SALLY_SINGLESTEP_DIR "${PROJECT_SOURCE_DIR}/third_party/cache/singlestep-65x02/6502/v1"
     CACHE PATH "Folder of the SingleStepTests 6502/v1 JSON files")
@@ -67,7 +68,7 @@ target_compile_options(test_cpu_single_step PRIVATE ${SALLY_WARNINGS})
 add_test(NAME cpu_single_step COMMAND test_cpu_single_step ${SALLY_SINGLESTEP_DIR})
 set_tests_properties(cpu_single_step PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
-# Reset, KIL, ANE/LXA, micro-op table and the interrupt rules CPU-07 to CPU-14.
+# Reset, KIL, ANE/LXA, micro-op table and the interrupt rules of HRM 3.4 and 4.8.
 add_executable(test_cpu_core tests/test_cpu_core.c)
 target_link_libraries(test_cpu_core PRIVATE sally_interp)
 target_compile_options(test_cpu_core PRIVATE ${SALLY_WARNINGS})

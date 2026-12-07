@@ -9,7 +9,7 @@
  * translated code in an output), so libsally never links the interpreter
  * (AR-07).
  *
- * Frame (docs/frame_contract.md section 4): a frame runs from scan line 0,
+ * Frame (the same boundary as the atari800 oracle): a frame runs from scan line 0,
  * cycle 0, to the end of the last scan line. sally_machine_run_frame runs
  * CPU steps until GTIA counts the end of the frame. The last CPU step can
  * go a few cycles into the next frame.

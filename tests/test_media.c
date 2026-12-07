@@ -194,7 +194,7 @@ static void test_file(void)
     CHECK(sally_media_read_file(path, img, sizeof img, SALLY_QUOTA_CART, &len) == SALLY_MEDIA_EOPEN);
 }
 
-/* Optional: the 5 reference cartridges (tests/reference_set.md). */
+/* Optional: the 5 reference cartridges, from the local corpus. */
 static void test_corpus(const char *dir)
 {
     static const char *names[5] = {"Asteroids (1981)(Atari).bin", "Galaxian (1982)(Atari).bin",

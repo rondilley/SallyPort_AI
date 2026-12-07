@@ -2,7 +2,7 @@
  * sp_oracle.c - SallyPort oracle harness (slice S8, TC-03): runs the core
  * (development emulator) and libatari800 side by side from a cold boot,
  * with the same cartridge, OS and input, and compares each frame (the
- * compare window of docs/frame_contract.md) and the RAM. It reports the
+ * compare window, SP_COL_FIRST to SP_COL_LAST in sp_common.h) and the RAM. It reports the
  * first difference and the number of frames that do not agree.
  *
  * Links libatari800 (GPL-2.0-or-later). This file lives in harness/, which
@@ -14,10 +14,10 @@
  *
  * Exit code: 0 if all frames and RAM agree, 3 if not, 1 or 2 on an error.
  *
- * Oracle compatibility (default on, --strict turns it off), for the
- * disagreements of docs/timing_contract.md section 6.6:
- *   D16: PENV at power-on is $00 in atari800 (HRM and Altirra: $FF).
- *   D17: the core CPU gets the RANDOM values of atari800 (refer to rq
+ * Oracle compatibility (default on, --strict turns it off), for two known
+ * differences between atari800 and the hardware:
+ *   PENV: at power-on it is $00 in atari800 (HRM and Altirra: $FF).
+ *   RANDOM: the core CPU gets the RANDOM values of atari800 (refer to rq
  *        below). atari800 RANDOM is not cycle-exact.
  *
  * RANDOM start point: atari800 sets its RANDOM counter from the host
@@ -46,7 +46,7 @@ extern int ANTIC_xpos;
 extern unsigned int ANTIC_screenline_cpu_clock;
 #define SP_POLY17 131071ul
 
-/* D17: atari800 7.2.1 does not give RANDOM at the real cycle. It reads
+/* atari800 7.2.1 does not give RANDOM at the real cycle. It reads
  * the poly table at "counter + ANTIC_XPOS" (src/pokey.c), with its own
  * cycle numbering, 1 to 2 cycles from the real cycle (measured on
  * Galaxian, 2026-12-06), and it holds the counter per scan line in
@@ -130,7 +130,7 @@ static void oracle_frame(unsigned long f, const char *rec_path)
     oin.start = (UBYTE)(in.consol & 1u);
     oin.select = (UBYTE)((in.consol >> 1) & 1u);
     oin.option = (UBYTE)((in.consol >> 2) & 1u);
-    (void)libatari800_next_frame(&oin); /* the boot frames report an error code (frame contract 5) */
+    (void)libatari800_next_frame(&oin); /* the boot frames report an error code until the OS writes a display list */
 }
 
 static int core_boot(void)
@@ -139,12 +139,12 @@ static int core_boot(void)
         return -1;
     if (compat) {
         sally_io_dev d;
-        m.antic.penv = 0x00; /* D16 */
+        m.antic.penv = 0x00; /* atari800 power-on PENV */
         core_pokey = m.bus.io[0xD2u - SALLY_IO_FIRST_PAGE];
         d.read = rnd_read;
         d.write = rnd_write;
         d.ctx = NULL;
-        if (sally_bus_attach(&m.bus, 0xD2u, d) != 0) /* D17 */
+        if (sally_bus_attach(&m.bus, 0xD2u, d) != 0) /* atari800 RANDOM values */
             return -1;
     }
     return 0;
@@ -239,7 +239,8 @@ int main(int argc, char **argv)
         printf("cart type %u, %u bytes, RAM compare $0000-$%04X, seed %ld\n", cart.type, (unsigned)cart.len,
                top - 1u, seed);
 
-    /* atari800 runs one frame before the core (D17). */
+    /* atari800 runs one frame before the core, so its RANDOM values are
+     * recorded before the core reads them. */
     oracle_frame(0, rec_path);
     for (f = 0; f < frames; f++) {
         sally_input in;

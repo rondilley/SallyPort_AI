@@ -2,13 +2,11 @@
 
 SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64 or Linux x86-64.
 
-The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code. The executable has no emulator, no CPU interpreter and no ROM file. <!-- owner decision 6, 2026-12-05 -->
+The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code. The executable has no emulator, no CPU interpreter and no ROM file.
 
-The first name of the project was Recart. The folder name continues to be `Recart_AI`.
+The first name of the project was Recart. The owner changed the name to SallyPort on 2026-12-05 and moved the project to the folder `SallyPort_AI` on 2026-12-06.
 
 ## How it works
-
-<!-- owner decision 6, 2026-12-05: diagram and parts list changed to the native port design -->
 
 ```mermaid
 flowchart LR
@@ -39,7 +37,13 @@ Each executable contains these parts:
 
 If the executable gets to 6502 code that the port tool did not capture, it stops with a clear message. It writes a report with a machine snapshot to the user data folder. `sallyport port --resume-capture <report>` continues the capture from that snapshot and builds the executable again. Each port does a co-simulation check: the executable and the development emulator must give the same frame and memory hashes (`docs/ARCHITECTURE.md`).
 
-The picture gets better in stages. Stage 1 is scaling, aspect ratio, palettes and a CRT shader. Stage 2 is high-resolution layers. Stage 3 is asset packs for each game.
+The picture and the sound get better in stages. With enhancement off, the picture and the sound are the same as on the original machine. No stage changes the game logic or the timing.
+
+| Stage | Picture | Sound |
+|---|---|---|
+| 1 (v0.2) | Scaling, aspect ratio, palettes, CRT shader | Band-limited output with no aliasing, POKEY mixer and output filter model |
+| 2 | High-resolution layers (v1.x) | Stereo position for each POKEY channel, optional reverb (a v0.x after v0.2) |
+| 3 (v1.x) | Asset packs for each game | Synthesized instruments that replace the square waves |
 
 ## Targets
 
@@ -48,12 +52,23 @@ The picture gets better in stages. Stage 1 is scaling, aspect ratio, palettes an
 | Host and target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later) |
 | Emulated machines | Atari 800 (48K), XL (64K), 130XE (128K), NTSC and PAL |
 | Window, input, audio | SDL3 |
-| Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. <!-- owner decision 6, 2026-12-05 --> |
+| Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. |
 | Test oracles | libatari800 and Altirra (test harness only, never linked into outputs) |
 
 ## Quick start (development)
 
 The build uses CMake with a Makefiles generator, because the link-line check reads the link commands of each target. Use the presets in `CMakePresets.json`. A preset sets the build folder to `build/<preset>`, so you do not type a build path. The build stops if the build folder is in the repository but not in `build/` (`cmake/sally_build_dir_guard.cmake`).
+
+| Preset | Host | Compiler |
+|---|---|---|
+| `gcc`, `gcc-release` | Linux | gcc |
+| `clang` | Linux | clang |
+| `zig-linux` | Linux or Windows (cross build) | zig cc, glibc 2.28 |
+| `zig-windows`, `zig-windows-release` | Windows (msys CMake) | zig cc |
+| `zig-windows-ci` | Windows (native CMake, `mingw32-make`) | zig cc, CI only |
+| `msvc` | Windows (Visual Studio developer shell, NMake) | MSVC cl |
+
+Use a `-release` preset for speed measurements (TC-10).
 
 Linux, with gcc:
 
@@ -63,7 +78,7 @@ cmake --build --preset gcc
 ctest --preset gcc
 ```
 
-zig cc (pinned in `third_party/manifest.toml`). `tools/fetch_pinned.py` downloads it and does a check of the SHA-256:
+Windows, with zig cc (pinned in `third_party/manifest.toml`). `tools/fetch_pinned.py` downloads zig and does a check of the SHA-256:
 
 ```
 python -I tools/fetch_pinned.py zig.windows_x86_64
@@ -72,16 +87,37 @@ cmake --build --preset zig-windows
 ctest --preset zig-windows
 ```
 
-Use the `zig-linux` preset for Linux. On Windows, MSVC and zig also operate with `-G "NMake Makefiles"` in a Visual Studio x64 command prompt.
+Windows, with MSVC: run `vcvars64.bat`, then use the CMake of Visual Studio by its full path (`Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe` in the Visual Studio folder) with the `msvc` preset. If the msys CMake is first on PATH, it does not know the NMake generator.
 
-CTest runs these tests: the libsally version, the check tool units, key and ROM hygiene (TC-22), the link lines (OPR-05, OPR-06), and the build folder guard (`guard_*`). The corpus scanner is `python -I tools/corpus_scan.py background/ROMs`.
+CTest runs these tests:
+
+- The CPU tests: TC-02 (SingleStepTests, 2,440,000 tests, from `third_party/cache/`) and the core CPU rules.
+- The device tests: bus and PIA, ANTIC, GTIA, POKEY.
+- The image parser tests, with fuzz images.
+- The check tools: key and ROM hygiene (TC-22), the link lines (OPR-05, OPR-06), and the build folder guard (`guard_*`).
+
+If the TC-02 data is not in the cache, the test reports SKIP, not a pass.
+
+### Harness tools
+
+These tools link the interpreter. None of them goes into an output.
+
+- `harness/sp_run`: runs the development emulator alone and gives the frame, RAM and audio hashes (TC-01) and the speed (TC-10).
+- `harness/oracle/sp_oracle`: compares the core with libatari800 frame by frame (TC-03). CMake builds it only if a libatari800 7.2.1 build with `-DNEW_CYCLE_EXACT` is in `third_party/cache/` (`build-libatari800-linux` or, for Windows, `build-libatari800`). The Windows build also must have `objcopy` (ARCHITECTURE section 12).
+- `tools/v01_gate.py`: runs TC-01, TC-10 and TC-03 on the 5 reference cartridges (Asteroids, Galaxian, Gridrunner, Ant-Eater, Defender). The input records are in `tests/recordings/`:
+
+```
+python -I tools/v01_gate.py --build build/zig-windows-release --os third_party/cache/roms_from_atari800/altirraos_800.rom --roms <ROM folder> --frames 18000
+```
+
+The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
 
 ## Status
 
-- Version: none. Milestone v0.1, slice S1.
-- Done on 2026-12-05: research, vision, requirements, success criteria, architecture, two multi-AI inspections, the v0.1 entry gate (E1 to E5), and the build and check tools of slice S1.
-- Next: the CI run on a remote, then slice S2 (micro-op definition and interpreter). <!-- owner decision 6, 2026-12-05 -->
-- Nothing plays at this time.
+- Version: none. Milestone v0.1. Slices S2 to S9 operate on Linux and on Windows.
+- The v0.1 gate is open. TC-02, TC-10 (on Linux), TC-22 and TC-32 pass. TC-01 passes on each system, and the hashes are the same on Linux and Windows. TC-03 does not pass against atari800. An Altirra run must find which emulator is correct.
+- Slice S1 is complete only when CI passes on Windows and Linux.
+- Nothing plays at this time. The window, the translator and the audio output come in v0.2.
 
 ## Legal
 
@@ -95,9 +131,12 @@ CTest runs these tests: the libsally version, the check tool units, key and ROM 
 - `docs/REQUIREMENTS.md` - requirements with IDs and the milestone map.
 - `docs/SUCCESS_CRITERIA.md` - what counts as done.
 - `docs/ARCHITECTURE.md` - the design and the cause of each design decision.
-- `docs/2026-12-05_Atari8bit_Native_Port_Research.md` - the research report.
-- `VIBE_HISTORY.md` - session log.
 
 ## License
 
-The owner did not select a license at this time (GPL-3 or BSD are the candidates). Until the owner makes a decision, the repository has no LICENSE file and the code has no license for reuse.
+SallyPort is free software. Its license is the GNU General Public License, version 3 or a subsequent version that you select (GPL-3.0-or-later). The file `LICENSE` has the full text.
+
+- The hardware library, the runtime and the generated code contain no code from atari800, Altirra or other GPL projects. They are new code from the hardware documentation. Thus a change of license or a dual license stays possible.
+- atari800 (`libatari800`) is a test oracle in `harness/` only. It does not go into the port tool or into an output.
+- AltirraOS and Altirra BASIC keep their own all-permissive notice.
+- An output executable contains the SallyPort runtime (GPL-3.0-or-later) and the game image that you own. The license of SallyPort does not change the copyright of the game image.

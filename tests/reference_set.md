@@ -14,7 +14,7 @@ This file gives the titles of the MVP reference set (SUCCESS_CRITERIA, "MVP refe
 
 `tools/v01_gate.py` and `tests/test_media.c` (corpus check) use these file names.
 
-The recordings are synthetic. `tools/make_recording.py` writes them with these settings: 18000 frames, START on frame 150, and seeds 1001 to 1005 in the sequence of the table. Each recording changes the joystick and the trigger at frames from the seed. The owner can replace a recording with a play session in the same format (`harness/sp_common.h`).
+The recordings are synthetic. `tools/make_recording.py` writes them with these settings: 18000 frames, START held from frame 150 to frame 179, and seeds 1001 to 1005 in the sequence of the table. Each recording changes the joystick and the trigger at frames from the seed. The owner can replace a recording with a play session in the same format (`harness/sp_common.h`).
 
 ## 2. XEX titles (owner selection)
 

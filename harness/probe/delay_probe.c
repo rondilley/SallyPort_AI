@@ -6,7 +6,7 @@
  *
  * Runs a test program (XEX) in the oracle for N frames and prints each
  * change of color index along one buffer row: column, horizontal position
- * ($20 + column / 2, docs/frame_contract.md), old index, new index.
+ * ($20 + column / 2), old index, new index.
  *
  * Usage: delay_probe file.xex [row] [frames]
  */

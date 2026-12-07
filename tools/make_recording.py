@@ -2,7 +2,7 @@
 """make_recording.py - writes a scripted input recording (DR-02 format of
 harness/sp_common.h) for an oracle or determinism run.
 
-The script presses START, then changes the joystick and the trigger at
+The script holds START for 30 frames, then changes the joystick and the trigger at
 pseudo-random frames (xorshift32, fixed seed). The same arguments give the
 same file. This is a synthetic session, not an owner play session.
 
@@ -21,12 +21,17 @@ def xorshift(state):
     return state & 0xFFFFFFFF
 
 
+START_HOLD = 30
+
+
 def events(frames, seed, start_frame):
     """Yields (frame, stick, trig, consol) in frame order."""
     s = seed or 1
     yield (0, 0, 0, 0)
     yield (start_frame, 0, 0, 1)        # START down
-    yield (start_frame + 6, 0, 0, 0)    # START up
+    # Hold START for 30 frames. Asteroids reads START only after about 9
+    # frames; a 6-frame press did not start its game (2026-12-06).
+    yield (start_frame + START_HOLD, 0, 0, 0)    # START up
     f = start_frame + 60
     while f < frames:
         s = xorshift(s)

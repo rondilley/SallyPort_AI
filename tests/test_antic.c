@@ -1,7 +1,7 @@
 /*
  * test_antic.c - slice S4: ANTIC display list, DMA steal map, DMA halts,
- * NMI (DLI, VBI), WSYNC and VCOUNT. Each test names its rule in
- * docs/timing_contract.md (ANT-xx).
+ * NMI (DLI, VBI), WSYNC and VCOUNT. Each test names its rule and the
+ * HRM chapter 4 section.
  *
  * The machine is the flat 64K RAM map with ANTIC on page $D4. A wrapper
  * around the ANTIC clock function records the cycles where the CPU does not
@@ -104,7 +104,8 @@ static const uint8_t dl_mode2[] = {0x42, 0x00, 0x20, 0x41, 0x00, 0x10};
 
 /* ---- Steal map ------------------------------------------------------------ */
 
-/* ANT-06, ANT-08, ANT-13, ANT-14, ANT-15, ANT-17: mode 2, wide, P/M on. */
+/* HRM 4.11, 4.13, 4.14: refresh, P/M, display list and playfield fetch
+ * cycles, virtual fetches. Mode 2, wide, P/M on. */
 static void test_steal_mode2_wide(void)
 {
     unsigned x;
@@ -130,7 +131,8 @@ static void test_steal_mode2_wide(void)
     CHECK(halts(CYC(9, 0), CYC(10, 0)) == 5u + 47u + 9u);
 }
 
-/* ANT-06: a blocked refresh waits; the next requests are dropped. */
+/* HRM 4.14 "Memory refresh DMA": a blocked refresh waits; the next
+ * requests are dropped. */
 static void test_refresh_blocked(void)
 {
     static const uint8_t dl_n[] = {0x42, 0x00, 0x20, 0x41, 0x00, 0x10};
@@ -174,8 +176,8 @@ static void test_cpu_gets_free_cycles(void)
     CHECK(end - start == 2u * nops + halts(start, end));
 }
 
-/* D12 (docs/timing_contract.md 6.2): a DMA cycle puts its byte on the data
- * bus. A refresh cycle does not change the bus (ANT-07). */
+/* HRM 2.3 "Floating data bus" (the core follows Altirra): a DMA cycle puts
+ * its byte on the data bus. A refresh cycle does not change the bus (HRM 4.14). */
 static void test_dma_bus_value(void)
 {
     boot();
@@ -206,7 +208,7 @@ static void test_chbase_delay(void)
     CHECK(an.char_base128 == 0xE000);
 }
 
-/* ANT-10: P/M DMA addresses and lines. ANT-11: a disable on cycle 113 is
+/* HRM 4.13: P/M DMA addresses and lines. A disable on cycle 113 is
  * too late for the missile DMA at cycle 0. */
 static void test_pm_dma(void)
 {
@@ -242,7 +244,7 @@ static void test_pm_dma(void)
     CHECK(halted[CYC(21, 0)] == 0);
 }
 
-/* ANT-12, ANT-18: a width change that comes before the start or stop has an
+/* HRM 4.11 "Dynamic changes to playfield width": a width change that comes before the start or stop has an
  * effect. A change after it does not. Mode F, normal width. */
 static void test_width_change(void)
 {
@@ -272,7 +274,7 @@ static void test_width_change(void)
     CHECK(halted[CYC(8, 98)] == 1);
 }
 
-/* ANT-16, ANT-17: HSCROL moves DMA; fetches at 106 and after are virtual
+/* HRM 4.7, 4.14 "Virtual DMA cycles": HSCROL moves DMA; fetches at 106 and after are virtual
  * but load the bus value and increment the memory scan counter. */
 static void test_hscroll_virtual(void)
 {
@@ -332,7 +334,7 @@ static void test_scan_wrap(void)
     CHECK(an.scan_base == 0x2000 && an.scan_off == 0x020);
 }
 
-/* ANT-09, ANT-21: JVB is fetched one time; $C1 gives a DLI on each line. */
+/* HRM 4.8, 4.14: JVB is fetched one time; $C1 gives a DLI on each line. */
 static void test_jvb(void)
 {
     static const uint8_t dl[] = {0x00, 0xC1, 0x00, 0x10};
@@ -368,7 +370,7 @@ static void test_dl_dma_off(void)
     CHECK(halted[CYC(16, 18)] == 1); /* mode 2 fetches go on */
 }
 
-/* ANT-21, ANT-26: vertical scroll changes the mode line height and the DLI
+/* HRM 4.8 "DLIs and writes to VSCROL": vertical scroll changes the mode line height and the DLI
  * line. VSCROL 3: first line rows 3 to 7 (lines 8 to 12), second line rows
  * 0 to 3 (lines 13 to 16). */
 static void test_vscroll(void)
@@ -391,7 +393,7 @@ static void test_vscroll(void)
 
 static const uint8_t dl_dli8[] = {0x80, 0x41, 0x00, 0x10};
 
-/* ANT-21, ANT-22, ANT-24: DLI and VBI status and NMI cycles. */
+/* HRM 4.8: DLI and VBI status and NMI cycles (status from cycle 7, NMI on 8). */
 static void test_dli_vbi(void)
 {
     boot();
@@ -410,7 +412,9 @@ static void test_dli_vbi(void)
     CHECK(bus.nmi_edge == CYC(248, 8));
 }
 
-/* ANT-23 and D13: NMIEN deadlines. */
+/* HRM 4.8 "Enabling interrupts": NMIEN deadlines. An enable on cycle 7
+ * gives the NMI one cycle later. For a disable, the core follows Altirra
+ * 4.40 (last cycle 6), not the HRM (cycle 8). */
 static void test_nmien_timing(void)
 {
     boot();
@@ -447,7 +451,7 @@ static void test_nmien_timing(void)
     CHECK(bus.nmi_edge == CYC(8, 8));
 }
 
-/* ANT-24: NMIRES clears the status; on cycle 7 the new bits stay. */
+/* HRM 4.8 "Reading interrupt status": NMIRES clears the status; on cycle 7 the new bits stay. */
 static void test_nmires(void)
 {
     boot();
@@ -458,7 +462,7 @@ static void test_nmires(void)
     CHECK(an.nmist == 0x5F);
 }
 
-/* ANT-05: VCOUNT. */
+/* HRM 4.10: VCOUNT (the new value from cycle 111). */
 static void test_vcount(void)
 {
     boot();
@@ -485,7 +489,7 @@ static void code_at(uint64_t start, const uint8_t *code, size_t n)
     bus.cycle = start;
 }
 
-/* ANT-28, ANT-29: STA WSYNC, then NOP. No DMA except refresh. */
+/* HRM 4.9: STA WSYNC, then NOP. No DMA except refresh. */
 static void test_wsync_basic(void)
 {
     boot();
@@ -508,7 +512,7 @@ static void test_wsync_basic(void)
     CHECK(bus.cycle == CYC(0, 106));
 }
 
-/* ANT-30: DMA on the cycle after the write; DMA on cycle 105. */
+/* HRM 4.9: DMA on the cycle after the write; DMA on cycle 105. */
 static void test_wsync_dma(void)
 {
     boot();
@@ -528,7 +532,7 @@ static void test_wsync_dma(void)
     CHECK(bus.cycle == CYC(9, 108)); /* NOP on 106 and 107 */
 }
 
-/* ANT-31: read-modify-write to WSYNC. */
+/* HRM 4.9 "Read-modify-write instructions": read-modify-write to WSYNC. */
 static void test_wsync_rmw(void)
 {
     boot();
@@ -545,7 +549,7 @@ static void test_wsync_rmw(void)
     CHECK(bus.cycle == CYC(1, 106)); /* NOP on 105, then 105 of line 1 */
 }
 
-/* ANT-32: the trace has one entry for each CPU access, not for the repeated
+/* HRM 4.9 "Bus activity during WSYNC": the trace has one entry for each CPU access, not for the repeated
  * reads while RDY is low. */
 static void test_wsync_trace(void)
 {
@@ -561,7 +565,7 @@ static void test_wsync_trace(void)
     CHECK(bus.data == 0xEA);
 }
 
-/* ANT-33: an NMI during the WSYNC wait comes after the instruction that
+/* HRM 4.9 "Interrupt delays due to WSYNC": an NMI during the WSYNC wait comes after the instruction that
  * follows the WSYNC write. DLI at line 8, cycle 8; the write is on line 7,
  * cycle 110, so the wait ends at line 8, cycle 105. */
 static void test_wsync_nmi(void)

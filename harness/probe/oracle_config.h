@@ -1,6 +1,7 @@
 /*
  * oracle_config.h - fixed atari800 configuration for the harness probes
- * (SallyPort harness only, docs/frame_contract.md section 6).
+ * (SallyPort harness only). atari800 must not read a user file, so each run
+ * gives the same frames.
  *
  * Build each probe with -DSP_ORACLE_CFG="\"<absolute path>/harness/probe/oracle.cfg\"".
  *

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_tools.py - unit tests of tools/check_hygiene.py (TC-22),
 tools/check_link_lines.py (OPR-05, OPR-06) and the chart parser of
-tools/hrm_dma_charts.py (docs/timing_contract.md open item 10). Each check must fail on a bad case
+tools/hrm_dma_charts.py (HRM 4.14 DMA charts). Each check must fail on a bad case
 and pass on a good case. The bad cases are synthetic bytes, not real images.
 """
 import os

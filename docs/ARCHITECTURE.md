@@ -4,17 +4,15 @@
 
 **Date:** 2026-12-05
 
-**Status:** v0.2 design, after the second multi-AI inspection (`.ai-reviews/20261205-163343/`). There is no product code or runtime code at this time. The only code is the developer scanner `tools/corpus_scan.py`. Revised for owner decision 6 (native port, no embedded emulator). <!-- owner decision 6, 2026-12-05 -->
+**Status:** v0.2 design: native port, no embedded emulator. The hardware library, the interpreter and the oracle harness of v0.1 are available. The translator and the runtime are not available at this time.
 
-**Companion documents:** [`VISION.md`](VISION.md), [`REQUIREMENTS.md`](REQUIREMENTS.md), [`SUCCESS_CRITERIA.md`](SUCCESS_CRITERIA.md), [`2026-12-05_Atari8bit_Native_Port_Research.md`](2026-12-05_Atari8bit_Native_Port_Research.md), [`../background/scope_decision.md`](../background/scope_decision.md)
+**Companion documents:** [`VISION.md`](VISION.md), [`REQUIREMENTS.md`](REQUIREMENTS.md), [`SUCCESS_CRITERIA.md`](SUCCESS_CRITERIA.md)
 
-This document tells *why* each primary design decision is as it is. Code-level instructions go in module headers and in `tasks/todo.md`. Each section gives the decision, the alternative, the reasons, and how the decision can be incorrect. Requirement IDs (FR-nn and others) refer to REQUIREMENTS.md. "RS" refers to the research document.
+This document tells *why* each primary design decision is as it is. Code-level instructions go in module headers. Each section gives the decision, the alternative, the reasons, and how the decision can be incorrect. Requirement IDs (FR-nn and others) refer to REQUIREMENTS.md.
 
 ---
 
 ## 1. The shape of the system
-
-<!-- owner decision 6, 2026-12-05: native port, no embedded emulator. This section replaces the "hybrid" shape. -->
 
 SallyPort is two programs that share one library.
 
@@ -28,7 +26,7 @@ The interpreter does not link into an output executable. A CI link-line check en
 
 A third program, **the oracle harness** (`sp-oracle`), links `libatari800` (GPL) for tests. It does not link into an output executable (AR-06).
 
-**Translation is the product.** Owner decision 6 replaces decision 5 and the "hybrid" part of decision 1 (scope record). The executable runs the game as native code. If it gets to code that the port tool did not capture, it stops with a clear error (section 6).
+**Translation is the product.** On 2026-12-05 the owner rejected the earlier hybrid design (an emulator with optional translation). The executable runs the game as native code. If it gets to code that the port tool did not capture, it stops with a clear error (section 6).
 
 SallyPort is different from a general emulator because each output is one game, translated and examined for that game. The output has no CPU emulation. The per-scan-line register log is also available to the renderer.
 
@@ -108,29 +106,27 @@ flowchart TB
 
 ## 2. Decision: native translation on a cycle-exact hardware library
 
-<!-- owner decision 6, 2026-12-05: this section replaces "an embedded cycle-accurate core is the source of truth". -->
-
 **Decision.** Each executable runs the game as native code. This code is the translation of all 6502 code that the port tool captured. A cycle-exact hardware library gives the bus, the chips and the timing.
 
 The core stays the source of truth for timing. In this design, "the core" is the hardware library plus the shared micro-op definition (section 3). The interpreter and the translated code use the two, thus they give the same cycles.
 
-**Alternative 1.** An embedded emulator: the executable holds the core with its interpreter, and translated blocks only make it faster (the "hybrid" design of decisions 1 and 5). Owner decision 6 rejects it: "I dont want to run an emulator embedded in an executable."
+**Alternative 1.** An embedded emulator: the executable holds the core with its interpreter, and translated blocks only make it faster (the earlier "hybrid" design). The owner rejected it: "I dont want to run an emulator embedded in an executable."
 
-**Alternative 2.** Static-only recompilation from the file, with no capture (the starting position of the brief). It cannot see code that the game loads or writes at run time (RS 3.2).
+**Alternative 2.** Static-only recompilation from the file, with no capture (the first plan for the project). It cannot see code that the game loads or writes at run time.
 
-**Alternative 3.** Frame-level or line-level timing in the translated code: run the code for a frame, then draw the frame. It does not show mid-line register changes, DLI timing and WSYNC (section 4). Owner decision 6 selects cycle-exact timing, thus SallyPort rejects this alternative.
+**Alternative 3.** Frame-level or line-level timing in the translated code: run the code for a frame, then draw the frame. It does not show mid-line register changes, DLI timing and WSYNC (section 4). The owner selected cycle-exact timing, thus SallyPort rejects this alternative.
 
 **Why.**
 
-1. The exact cycle of each CPU bus access controls the Atari display effects (RS 3.1, Part II C.2 to C.7):
+1. The exact cycle of each CPU bus access controls the Atari display effects:
    - ANTIC DMA removes cycles from the CPU.
    - WSYNC stops the CPU until cycle 105.
    - DLIs start at set cycles.
    - GTIA writes have their effect at a set color clock.
 
    Translated code must keep all of this, thus it cannot remove the cycle-level model. Thus the hardware library must be there and be correct first. The interpreter in the development emulator lets SallyPort make the hardware library correct before the translator is available (v0.1).
-2. Most of the corpus loads code at run time (RS 3.2). Only a capture from a run sees that code. The capture database, operand-dynamic translation and code variants process it (section 6).
-3. Prior work agrees. Kelley (2013) did not accept pure static recompilation. NESRecomp (2026) changed its only backend to generated code for each cycle (RS Part I A.1, A.6). SallyPort uses the same form: generated code that does a bus access for each cycle.
+2. Most of the corpus loads code at run time. Only a capture from a run sees that code. The capture database, operand-dynamic translation and code variants process it (section 6).
+3. Prior work agrees. Kelley (2013) did not accept pure static recompilation. NESRecomp (2026) changed its only backend to generated code for each cycle (A.6). SallyPort uses the same form: generated code that does a bus access for each cycle.
 
 **How it can be incorrect.**
 
@@ -143,8 +139,6 @@ A 1.79 MHz 6502 with chip models is a small load on a modern x86-64 CPU. The f64
 
 ## 3. Decision: one micro-op definition, two users
 
-<!-- owner decision 6, 2026-12-05: the two users are the tool-only interpreter and the translator. -->
-
 **Decision.** Each 6502 opcode is a list of bus-cycle micro-ops in one C header (`core/cpu_ops.h`, X-macro form). The definition has two users (MR-01, FR-42):
 
 - The interpreter (`core/cpu_interp.c`) goes through the list one step at a time. It runs only in the development emulator and in tests. It does not link into an output (AR-07).
@@ -154,7 +148,7 @@ A 1.79 MHz 6502 with chip models is a small load on a modern x86-64 CPU. The f64
 
 **Why.**
 
-1. Two definitions become different after some time. The co-simulation test (TC-04) finds these differences, but one definition prevents most of them. NESRecomp generates its interpreter and its translator from the same templates for this reason (RS Part I A.1). TC-04 is mandatory for each port, thus each port compares the two users.
+1. Two definitions become different after some time. The co-simulation test (TC-04) finds these differences, but one definition prevents most of them. NESRecomp generates its interpreter and its translator from the same templates for this reason. TC-04 is mandatory for each port, thus each port compares the two users.
 2. A micro-op for each bus cycle is the unit that the Atari timing must have (section 4). Each micro-op does one bus read or one bus write, and it moves the machine forward by one cycle. This includes the dummy reads and the double writes of read-modify-write instructions. These are important when the target is a hardware register.
 3. The translator gets speed from the values that it can set at generation time (the opcode, the addressing mode, constant operands, the next PC). It does not get speed from different semantics.
 4. The executable must not contain the interpreter. Thus `cpu_ops.h` must not use interpreter state. The translated code includes `cpu_ops.h` and the hardware library headers, not `cpu_interp.c`.
@@ -167,32 +161,32 @@ A 1.79 MHz 6502 with chip models is a small load on a modern x86-64 CPU. The f64
 
 **Decision.** The machine has one 64-bit cycle counter, and the CPU controls time. Each micro-op sends its access to the bus, and the bus moves the counter forward. The other chips catch up at three times: when the CPU accesses them, at line boundaries, and at scheduled events. (AR-02.)
 
-These rules are in the hardware library. They apply equally to the interpreter in the development emulator and to the translated code in the executable. The two do their bus accesses through the same bus functions (section 3). <!-- owner decision 6, 2026-12-05 -->
+These rules are in the hardware library. They apply equally to the interpreter in the development emulator and to the translated code in the executable. The two do their bus accesses through the same bus functions (section 3).
 
 **Alternative 1.** Move all chips forward on each cycle. **Alternative 2.** Run the CPU for a full scan line, then the video for the line (line-based emulation).
 
 **Why.**
 
-1. A step of each chip on each cycle is correct, but it uses time on hardware that does no work. Line-based emulation is fast. But it does not correctly show mid-line register changes and exact DLI and WSYNC timing, and the corpus must have these (RS 3.1).
+1. A step of each chip on each cycle is correct, but it uses time on hardware that does no work. Line-based emulation is fast. But it does not correctly show mid-line register changes and exact DLI and WSYNC timing, and the corpus must have these.
 2. Lazy catch-up gives the cycle-level result at a lower cost. The result is the same if each chip is at the current cycle before a CPU access to that chip. Each chip must also be at the current cycle before an event that changes the CPU state (an interrupt).
 
-**Mechanism.** <!-- AI review 20261205-163343: gemini, openai -->
+**Mechanism.**
 
 The rules below refer to the Altirra Hardware Reference Manual (HRM), 2026-01-02 edition. Each rule gets a `HWREF` comment in code (MR-02).
 
 - **ANTIC DMA stops the CPU on all cycles.** ANTIC is the only other bus master. It stops the 6502 "whenever it needs access to the memory bus for DMA or memory refresh" (HRM chapter 2). The 400 and 800 use an NMOS 6502 with external halt circuits. Subsequent models use the 6502C, which has the HALT logic built in (HRM chapter 3). Thus the steal map applies to read cycles and write cycles equally.
 
-  The HRM does not say directly that the CPU stops on a write cycle. Slice S4 compares this rule with the Altirra source (`docs/timing_contract.md` open items). <!-- timing contract 2026-12-05: D5 -->
+  The HRM does not say directly that the CPU stops on a write cycle. The Altirra source and the HRM DMA charts agree with this rule.
 
   Before each CPU bus cycle, the bus looks at the map. If ANTIC owns the cycle, the counter moves to the next free cycle, and the CPU cycle occurs there.
 
-  Exception: playfield DMA cycles at cycle 106 or after are "virtual DMA". They do not stop the CPU. But ANTIC reads the data bus on these cycles and uses the value as playfield data (HRM 4.7 and 4.14). <!-- timing contract 2026-12-05: D4 -->
+  Exception: playfield DMA cycles at cycle 106 or after are "virtual DMA". They do not stop the CPU. But ANTIC reads the data bus on these cycles and uses the value as playfield data (HRM 4.7 and 4.14).
 
   (The first draft of this document said that only read cycles stop. That is the rule for RDY, which WSYNC uses. It is not the rule for DMA. Two reviewers found the error.)
 - **ANTIC fetches occur in cycle sequence, before subsequent CPU cycles.** ANTIC reads the display list, screen memory, character data and player/missile data on its DMA cycles. Before the bus does a CPU access at cycle c, ANTIC catch-up does all DMA fetches at cycles before c. It keeps the bytes in its line buffers (the character name buffer of a mode line, the playfield shift data, the player/missile graphics latches).
 
   Thus a CPU write to screen memory at cycle c does not change a byte that ANTIC fetched before. GTIA catch-up does not draw earlier pixels from current memory. GTIA draws only from data that ANTIC fetched before. (Gemini found this "time travel" defect in the first draft.)
-- **The steal map.** At the start of each scan line, ANTIC makes a 114-entry map from these inputs (HRM 4.11 to 4.14, RS Part II C.3): <!-- timing contract 2026-12-05: D1, D2, D3 -->
+- **The steal map.** At the start of each scan line, ANTIC makes a 114-entry map from these inputs (HRM 4.11 to 4.14):
   - The display list mode, and if the line is the first line of its mode line.
   - The display list fetch at cycle 1, and the LMS or jump address fetch at cycles 6 and 7.
   - The playfield width.
@@ -207,25 +201,25 @@ The rules below refer to the Altirra Hardware Reference Manual (HRM), 2026-01-02
   - A write at cycle 103 or before stops the CPU until cycle 105 of the current line. A write at cycle 104 or after stops the CPU until cycle 105 of the next line.
   - One more cycle goes by after the write, and then the CPU stops. If that cycle is free, the CPU does the first cycle of the next instruction. Thus that instruction seems to start at cycle 104.
   - If DMA uses the cycle after the write, the next instruction starts at cycle 105. If playfield DMA uses cycle 105, the restart moves by one cycle. If refresh DMA uses cycle 105 or 106, the restart moves by one or two cycles.
-  - A read-modify-write instruction (for example INC WSYNC) writes two times. The 6502 does not respond to RDY on a write cycle. Thus the second write occurs at all times, and the next instruction starts at cycle 105. 
+  - A read-modify-write instruction (for example INC WSYNC) writes two times. The 6502 does not respond to RDY on a write cycle. Thus the second write occurs at all times, and the next instruction starts at cycle 105.
 
-    The two writes must occur by cycle 103. If they occur at cycles 103 and 104, the next instruction starts at cycle 105, but its second cycle waits until cycle 105 of the next line. <!-- timing contract 2026-12-05: D6 -->
-  - If an NMI comes near the start of the WSYNC write instruction, the CPU waits on the interrupt sequence, not on the next instruction (HRM 4.9). <!-- timing contract 2026-12-05: D7 -->
+    The two writes must occur by cycle 103. If they occur at cycles 103 and 104, the next instruction starts at cycle 105, but its second cycle waits until cycle 105 of the next line.
+  - If an NMI comes near the start of the WSYNC write instruction, the CPU waits on the interrupt sequence, not on the next instruction (HRM 4.9).
   - Thus WSYNC is a stall condition in the CPU. The CPU does its current read cycle again and again until the restart cycle. WSYNC does not put a new value in the counter, and it does not move the counter back.
 - **GTIA.** Each write to a GTIA register goes to the register log with its line and color clock. Before GTIA applies the write, it renders the line from the data that ANTIC fetched, up to the current color clock. The delay for each register is a table in `core/gtia.c`, from HRM 6.10 table 18.
 
-  Some PRIOR bits have a range, not one value. The owner selects one value for each range to agree with the oracle (`docs/timing_contract.md`). A GRAFPn write has an effect only at the next object trigger. <!-- timing contract 2026-12-05: D8 -->
+  Some PRIOR bits have a range, not one value. The owner selects one value for each range to agree with the oracle. A GRAFPn write has an effect only at the next object trigger.
 - **POKEY.** POKEY keeps its own counters in cycles. It catches up on each access and at the end of each line. Timer IRQs and keyboard IRQs go into the event queue with their exact cycle. The HRM gives a minimum delay of 2 to 3 unhalted cycles from the IRQST signal to the CPU response.
 - **Console keys and Reset.** START, SELECT and OPTION are GTIA inputs (the CONSOL register, $D01F). The keyboard matrix is POKEY. On the 800, the Reset key causes an NMI through ANTIC (RNMI). On the XL and XE, the Reset key asserts the system reset line (HRM 2.4 and 4.8). (Gemini found that the first draft put the console keys in the incorrect chip.)
 - **Events and interrupts.** The event queue holds the next event cycle (DLI, VBI, POKEY IRQ, serial events). The CPU polls the interrupt lines at the point in each instruction where the 6502 polls them. The micro-op list marks that point. The CPU accepts interrupts only at instruction boundaries.
 
-  The special cases in HRM 3.4 and 4.8 are also rules. `docs/timing_contract.md` lists them: <!-- timing contract 2026-12-05: D9 -->
+  The special cases in HRM 3.4 and 4.8 are also rules:
   - The delay after CLI and PLP, and SEI after the acknowledge.
   - The delay of a taken branch.
   - An NMI that replaces an IRQ or BRK sequence.
   - An NMI that the CPU does not accept when an IRQ starts at cycle 4.
 
-**Catch-up invariants.** These invariants are tests in `tests/core/`: <!-- AI review 20261205-163343: openai -->
+**Catch-up invariants.** These invariants are tests in `tests/core/`:
 
 1. A read of a register that the CPU can see does not give chip state that is older than the current cycle.
 2. The CPU does not read an interrupt line before the chip that drives that line is at that cycle.
@@ -234,7 +228,7 @@ The rules below refer to the Altirra Hardware Reference Manual (HRM), 2026-01-02
 5. A CPU write to memory does not occur before ANTIC does all DMA fetches at earlier cycles.
 6. WSYNC stalls and DMA stalls do not skip a pending side effect of a chip.
 
-**v0.1 entry gate.** Before the work on the core loop code starts, the owner and Claude compare each rule above with the HRM text. They record the section numbers in `docs/timing_contract.md`. This closes open questions 2 and 3 of section 19. (xAI and OpenAI recommended this gate.)
+**HRM check.** Each rule above was compared with the HRM text before the core code started. Each core function that models hardware has a `HWREF` comment with its HRM section (MR-02).
 
 **How it can be incorrect.** A catch-up path can miss a side effect that a step on each cycle shows. **Mitigation:** the invariants above, Acid800 (TC-06) and the oracle (TC-03).
 
@@ -251,9 +245,9 @@ The rules below refer to the Altirra Hardware Reference Manual (HRM), 2026-01-02
 1. A compare on indexes is exact, and the palette settings do not change it (SUCCESS_CRITERIA "Frame match").
 2. The enhancement stages use the indexes and the register log, not RGB.
 
-**How the frames align.** SallyPort (the development emulator or the translated executable) and the oracle start from a cold boot. <!-- owner decision 6, 2026-12-05 --> A frame ends at the same scan line in the two (the line where `libatari800_next_frame` gives control back). Measure this line one time at v0.1, and set it as a constant in `harness/align.h`.
+**How the frames align.** SallyPort (the development emulator or the translated executable) and the oracle start from a cold boot. A frame ends at the same scan line in the two (the line where `libatari800_next_frame` gives control back). Measure this line one time at v0.1, and set it as a constant in `harness/align.h`.
 
-**Frame contract (v0.1 entry gate).** <!-- AI review 20261205-163343: openai, gemini --> `docs/frame_contract.md` records these items before the core renders its first frame:
+**Frame compare.** The oracle compare uses these items:
 
 1. The oracle build: the exact atari800 release tag or commit, the build flags, and the SHA-256 of the AltirraOS and Altirra BASIC images in it. "7.2.x" is not sufficiently accurate for frame identity.
 2. The screen buffer API and format of `libatari800` (pointer, width, height, bytes for each pixel, meaning of the palette index).
@@ -270,17 +264,15 @@ The rules below refer to the Altirra Hardware Reference Manual (HRM), 2026-01-02
 
 ## 6. Decision: the capture-driven translator with variants, guards and a missed-code stop
 
-<!-- owner decision 6, 2026-12-05: this section is no longer conditional. It replaces the design where the interpreter runs code that a guard does not accept. -->
-
-**Status.** The translator is the product, from v0.2 (FR-40 to FR-44, FR-46). The capture database and the missed-code loop come at v0.3 (FR-45, FR-47, FR-48). Operand-dynamic translation, variants and page-version guards come at v0.4 (FR-43, FR-49). Decision 6 replaces decision 5 ("gate translation on core speed").
+**Status.** The translator is the product, from v0.2 (FR-40 to FR-44, FR-46). The capture database and the missed-code loop come at v0.3 (FR-45, FR-47, FR-48). Operand-dynamic translation, variants and page-version guards come at v0.4 (FR-43, FR-49).
 
 **Decision.** The port tool runs the game in the development emulator (the capture, FR-46). It records each basic block that runs, with its address, bank key and code bytes (DR-03). The translator generates one C function for each block.
 
 At run time, a dispatcher runs a translated block only if its guard passes. If no translated variant agrees with the code bytes in memory, the executable stops with a clear error (FR-47).
 
-**Alternative 1.** Static disassembly from the file. It cannot see run-time code (RS 3.2). **Alternative 2.** Translation with an interpreter for missed code (the hybrid design of decisions 1 and 5). Owner decision 6 rejects it, because that interpreter is an embedded emulator.
+**Alternative 1.** Static disassembly from the file. It cannot see run-time code. **Alternative 2.** Translation with an interpreter for missed code (the earlier hybrid design). The owner rejected it, because that interpreter is an embedded emulator.
 
-**Why capture-driven.** The capture sees the code that runs. This includes code that a loader or decompressor wrote to RAM (RS Part I A.3, apple2recomp and GB Recompiled precedent).
+**Why capture-driven.** The capture sees the code that runs. This includes code that a loader or decompressor wrote to RAM (apple2recomp and GB Recompiled precedent).
 
 **Capture.** The port tool runs the image in the development emulator with these inputs:
 
@@ -320,7 +312,7 @@ During each run, the capture records these items:
 2. If not, the dispatcher compares the bytes of the block in memory with the bytes that it translated (approximately 200 bytes at the maximum). It does not compare operand-dynamic bytes.
 3. If the bytes agree, the dispatcher updates the cache and runs the block. If not, it tries the other variants for that address and bank key. If no variant agrees, the executable does the missed-code stop.
 
-ROM pages do not change version, thus their check is one compare. This design follows a recommendation from the first multi-AI inspection (Gemini). The recommendation is to use dirty state in the emulated memory map, not a per-block hash on each entry.
+ROM pages do not change version, thus their check is one compare. This design uses dirty state in the emulated memory map, not a per-block hash on each entry.
 
 Before v0.4, there are no page versions. Then the dispatcher does the full byte compare on each entry to a block in RAM. This is slow, but it is correct.
 
@@ -356,18 +348,18 @@ The two hash lists must agree. If they do not agree, the port stops with an erro
 
 ## 7. Decision: AltirraOS code is translated, with traps for OS functions
 
-**Decision.** The executable embeds the AltirraOS ROM image (800 build for the 800 model, XL build for XL and XE models). It also embeds Altirra BASIC when the title must have BASIC. The images stay in the executable as data. <!-- owner decision 6, 2026-12-05 -->
+**Decision.** The executable embeds the AltirraOS ROM image (800 build for the 800 model, XL build for XL and XE models). It also embeds Altirra BASIC when the title must have BASIC. The images stay in the executable as data.
 
 The port tool captures and translates the OS code as it does game code. The full OS and BASIC ROMs are fixed and known, thus the tool can also translate them statically (section 6). Native functions attach by **PC traps**, not by ROM patches. (FR-30, FR-31, IR-05.)
 
-**Alternative 1.** High-level C replacements for all OS functions. **Alternative 2.** Patch the OS ROM with escape opcodes, as atari800 does (RS Part II D.6).
+**Alternative 1.** High-level C replacements for all OS functions. **Alternative 2.** Patch the OS ROM with escape opcodes, as atari800 does.
 
 **Why.**
 
-1. The OS code of the replacement OS keeps the OS behavior that games use. This includes the undocumented behavior that AltirraOS copies (RS Part II D.3).
-2. PC traps keep the ROM bytes unchanged. Patched bytes cause a bad XL OS checksum, and the OS then goes to self-test (f64OS lesson, `tasks/discovery_notes.md` section 8). Patched bytes also change the data that a game reads if it reads the OS.
+1. The OS code of the replacement OS keeps the OS behavior that games use. This includes the undocumented behavior that AltirraOS copies.
+2. PC traps keep the ROM bytes unchanged. Patched bytes cause a bad XL OS checksum, and the OS then goes to self-test (f64OS lesson). Patched bytes also change the data that a game reads if it reads the OS.
 
-**Trap mechanism.** Each page has a "has trap" bit. The dispatcher (in the executable) can start a block on a page with the bit set. The interpreter (in the development emulator) can fetch an opcode from a page with the bit set. Then each looks for the PC in a small trap table. <!-- owner decision 6, 2026-12-05 -->
+**Trap mechanism.** Each page has a "has trap" bit. The dispatcher (in the executable) can start a block on a page with the bit set. The interpreter (in the development emulator) can fetch an opcode from a page with the bit set. Then each looks for the PC in a small trap table.
 
 A trap runs native code that changes the machine state (registers, memory, cycles). Then execution continues at the address that the trap gives. Pages with no trap have no added cost.
 
@@ -377,9 +369,9 @@ A trap runs native code that changes the machine state (registers, memory, cycle
 
   It moves the cycle counter forward by the same time as the SIO patch of the oracle. Thus frames and memory stay the same after a load.
 
-  The v0.5 entry gate measures the atari800 patch timing (cycles from the SIOV entry to the exit, for each command). It records this value in `docs/frame_contract.md`.
+  The v0.5 entry gate measures the atari800 patch timing (cycles from the SIOV entry to the exit, for each command). Section 12 records the value.
 
-  A time model of a physical drive is a different setting for serial bus mode. (Gemini: a difference of one cycle here causes the compare to show a difference.) <!-- AI review 20261205-163343: gemini, openai -->
+  A time model of a physical drive is a different setting for serial bus mode. (Gemini: a difference of one cycle here causes the compare to show a difference.)
 - **XEX loader (FR-33).** This is not an OS trap, but a native loader state machine. It loads each segment into memory. A segment can set INITAD. Then the loader pushes an address onto the stack that points to a trap page, and it starts the INIT code.
 
   When the INIT code ends, it goes to that trap, and the trap continues the load. After the last segment, the loader jumps to RUNAD. This copies the DOS loader behavior without a DOS disk.
@@ -399,14 +391,14 @@ Open question: the atari800 source file that holds these arrays is in a GPL repo
 
 **Decision.** The port tool parses and validates the image (SR-01). The executable embeds the unchanged image bytes as a C array of numeric literals (SR-05, DR-01). It also embeds a small parsed descriptor (format, cartridge type, segment table, sector size). At run time, the executable trusts only its own descriptor, which the tool made.
 
-The image stays as data. Translated code replaces only the CPU execution. Graphics, tables, code bytes that programs read, checksums and the guard compare all use the embedded bytes. <!-- owner decision 6, 2026-12-05 -->
+The image stays as data. Translated code replaces only the CPU execution. Graphics, tables, code bytes that programs read, checksums and the guard compare all use the embedded bytes.
 
 **Alternative.** Parse the image again at run time.
 
 **Why.**
 
 1. If the tool parses untrusted data one time, in one location, there is one attack surface to fuzz (TC-20).
-2. The embedded bytes stay unchanged. Thus code that makes a checksum of itself continues to operate (RS Part I B.3).
+2. The embedded bytes stay unchanged. Thus code that makes a checksum of itself continues to operate.
 
 **Format detection (FR-02)** uses the content first, in this sequence:
 
@@ -416,13 +408,13 @@ The image stays as data. Translated code replaces only the CPU execution. Graphi
 4. XEX $FF $FF header.
 5. Raw cartridge size.
 
-`tools/corpus_scan.py` uses the same sequence. In the corpus, it found an .atr file that is a XEX, and a .bin file that is a XEX (`tasks/discovery_notes.md` section 4).
+`tools/corpus_scan.py` uses the same sequence. In the corpus, it found an .atr file that is a XEX, and a .bin file that is a XEX.
 
 **k-file ATR (FR-13a).** A k-file disk boots through the usual OS boot path with the SIOV trap. Its loader reads the XEX from the disk through SIOV. Thus k-file support must have the SIO trap, but no special k-file parser. A direct XEX extraction is an optimization that is not mandatory. Correctness does not use it.
 
 **Class authority.** `sallyport batch` is the only authority for compatibility classes and denominators (BC-03). It gives a class from the detected format, the boot sector, the DOS directory and the capture data. For example, a disk with a boot loader that reads one XEX file is k-file.
 
-It uses file-name tags only as hints. `tools/corpus_scan.py` gives only a developer estimate. <!-- AI review 20261205-163343: openai -->
+It uses file-name tags only as hints. `tools/corpus_scan.py` gives only a developer estimate.
 
 **DOS-file ATR (FR-13c, v0.8).** A DOS 2 compatible disk boots its DOS through the usual boot path. If the disk has an `AUTORUN.SYS` file, the DOS runs it, and the title is in the class.
 
@@ -434,7 +426,7 @@ Some titles must get a typed DOS command. For these, the settings probe tries a 
 
 ## 9. Decision: the settings probe finds the machine configuration
 
-**Decision.** Before the capture, the port tool runs short headless trials in the development emulator. <!-- owner decision 6, 2026-12-05 --> It selects the first configuration that gets to an interactive condition (TC-05 level c). The configuration has these parts:
+**Decision.** Before the capture, the port tool runs short headless trials in the development emulator. It selects the first configuration that gets to an interactive condition (TC-05 level c). The configuration has these parts:
 
 - Machine model (800 48K, XL 64K, 130XE).
 - Region (NTSC or PAL).
@@ -447,8 +439,8 @@ File-name tags (for example `(PAL)`, `[OSb]`, `[Basic]`) set the sequence of the
 
 **Why.**
 
-1. Most files have no tags that tell the machine model (`tasks/discovery_notes.md` section 9). BC-01 specifies one command with default settings.
-2. `libatari800` has an equivalent procedure that finds settings (RS Part II implication 8).
+1. Most files have no tags that tell the machine model. BC-01 specifies one command with default settings.
+2. `libatari800` has an equivalent procedure that finds settings.
 
 **Boot scripts.** Some titles must get typed input to start (CAS titles that use `CLOAD` and `RUN`, BASIC programs, DOS menus). The probe tries a short list of class scripts.
 
@@ -462,15 +454,44 @@ For example, for tapes: "hold START at power on, then press RETURN", as in the f
 
 **Decision.** The runtime uses SDL3 3.4.x, linked statically (IR-04), for the window, input, audio and timing. The stage 1 renderer changes the index frame buffer to RGBA with a palette that it makes from parameters. It scales the result with integer steps and the correct pixel aspect ratio (FR-60). The first renderer uses the SDL render API. The optional CRT shader (FR-61) uses the SDL GPU API in a subsequent step.
 
-**Alternative.** raylib or sokol. The two are permissive. But SDL3 has the controller database, hot-plug and audio streams with rate control (RS Part III 2.1).
+**Alternative.** raylib or sokol. The two are permissive. But SDL3 has the controller database, hot-plug and audio streams with rate control.
 
 **Audio and pacing.**
 
 - POKEY output is fixed-point at the machine clock. A band-limited step synthesizer resamples it to the device rate. The synthesizer is new code, not blip_buf, which is LGPL. The fixed-point stage is part of the determinism hash (FR-26). The float stages after it are not.
-- The executable runs one Atari frame for each 1/59.92 s (NTSC) or 1/49.86 s (PAL). The frequency ratio of the audio stream changes by small steps to keep the buffer at its target fill (RS Part III 2.1). The display shows the newest complete frame. Thus a 60 Hz or 144 Hz display does not change the game speed (FR-55).
+- The executable runs one Atari frame for each 1/59.92 s (NTSC) or 1/49.86 s (PAL). The frequency ratio of the audio stream changes by small steps to keep the buffer at its target fill. The display shows the newest complete frame. Thus a 60 Hz or 144 Hz display does not change the game speed (FR-55).
 - The runtime reads the input one time for each Atari frame, at the same point in the frame. Each change goes into the input recording format (DR-02).
 
-**Console keys and Reset (FR-51).** The platform layer maps host keys (default F2 START, F3 SELECT, F4 OPTION, F5 RESET) to the GTIA CONSOL inputs and to the reset path of the model (section 4). Game controller buttons map to the joystick, the fire button and the console keys. <!-- AI review 20261205-163343: gemini, openai -->
+**Audio enhancement stages (2026-12-06).** The audio gets better in stages, as the picture does. Enhancement off gives the exact original sound. No stage changes the game logic or the timing (AR-05, TC-07).
+
+The core gives three inputs to the audio stages. Each input is fixed-point and has the cycle of each change:
+
+- The mixed level log (0 to 60). `core/pokey.c` writes it at this time.
+- A level log for each of the four channels (FR-69).
+- The POKEY register writes in the register log: AUDF1 to AUDF4, AUDC1 to AUDC4, AUDCTL, STIMER and SKCTL (FR-69).
+
+These inputs are in the determinism hash (FR-26). The float stages after them are not. The audio stages read these inputs only (AR-05). The user turns each stage on and off with a key (FR-67).
+
+| Stage | Milestone | Content |
+|---|---|---|
+| Off | v0.2 | The linear sum of the channel levels, resampled to the device rate (FR-53). This is the reference output for TC-07. |
+| Stage 1 | v0.2 | Band-limited step synthesis from the level changes, so that there is no aliasing that the user can hear. A table for the POKEY non-linear mixer, and a model of the analog output filter (FR-68). |
+| Stage 2 | A v0.x after v0.2 (the owner selects it) | Band-limited synthesis for each channel into a left and a right output, with a stereo position for each channel. Optional room reverb (FR-70). |
+| Stage 3 | v1.x | A voice classifier reads the register log for each frame: pitch, distortion and volume. It replaces each tone voice that it identifies with a synthesized instrument. Each other channel keeps the stage 1 sound (FR-71). |
+
+Rules for the stages:
+
+1. Two channels that AUDCTL links into one 16-bit timer are one voice. Two channels that the high-pass filter joins are also one voice. Stage 2 gives one voice one stereo position. Stage 3 classifies one voice, not two channels.
+2. Stage 3 does not classify a channel in volume-only mode (sample playback). It also does not classify a channel that changes AUDC or AUDF too many times in a frame. These channels keep the stage 1 sound.
+3. The mixer table and the filter values come from the HRM (section 5.3) or from measurements, with a `HWREF` comment. Altirra is GPL, so SallyPort does not copy its code or its tables (AR-06).
+
+**How the audio stages can be incorrect.**
+
+- The HRM possibly does not give sufficient data for the mixer curve and the filter. **Mitigation:** measure them, or use a linear mixer in stage 1 and record the open item.
+- Stage 3 can identify an incorrect pitch for a channel with the 1.79 MHz clock or with a 16-bit timer. **Mitigation:** rule 2, a per-channel fallback, and a test for each AUDCTL mode.
+- A game can use a channel for sound effects and for music at different times. **Mitigation:** stage 3 classifies each voice again on each frame.
+
+**Console keys and Reset (FR-51).** The platform layer maps host keys (default F2 START, F3 SELECT, F4 OPTION, F5 RESET) to the GTIA CONSOL inputs and to the reset path of the model (section 4). Game controller buttons map to the joystick, the fire button and the console keys.
 
 **Focus (FR-55).** When the window is not in focus, the runtime pauses the machine and audio (default on, with a setting to change it). A pause stops the Atari frame clock, thus it does not change determinism.
 
@@ -490,23 +511,23 @@ The AltirraOS and Altirra BASIC notices are in the same about text.
 
 ## 11. Decision: a mandatory port-time compiler (zig cc by default), with prebuilt runtime libraries
 
-**Decision.** A compiler at port time is mandatory, because it compiles the translated program. <!-- owner decision 6, 2026-12-05 -->
+**Decision.** A compiler at port time is mandatory, because it compiles the translated program.
 
 The port tool starts `zig cc` (zig 0.17.x, pinned), which compiles the generated C. It links the result with prebuilt static libraries for each target: `libsally` (hardware library), the runtime, and SDL3. It does not link `libsally_interp` (AR-07).
 
-The Linux target links dynamically to an older glibc (for example `x86_64-linux-gnu.2.28`), with SDL3 static, not static musl. The user can select clang, gcc or MSVC (IR-03). (RS Part III 2.2, 2.3.)
+The Linux target links dynamically to an older glibc (for example `x86_64-linux-gnu.2.28`), with SDL3 static, not static musl. The user can select clang, gcc or MSVC (IR-03). (2.3.)
 
 **Alternative 1.** Make the compiler of the user mandatory, or bundle TinyCC.
 
-**Alternative 2 (rejected by owner decision 6).** No compiler at port time: append the image to a prebuilt runtime executable as a data section. <!-- AI review 20261205-163343: gemini -->
+**Alternative 2 (rejected by the owner).** No compiler at port time: append the image to a prebuilt runtime executable as a data section.
 
-An earlier draft kept this as a possible simplification while translation was off. Decision 6 makes the translated program the content of each executable, and only a compiler can make it. Thus this alternative is not possible. <!-- owner decision 6, 2026-12-05 -->
+The translated program is the content of each executable, and only a compiler can make it. Thus this alternative is not possible.
 
 **Why.**
 
 1. One zig install builds for the two targets from a Windows host or a Linux host (FR-04), with no MSVC install.
 2. With prebuilt runtime libraries, each port compiles only the generated C and the embedded image. This keeps the port time low (NFR-04).
-3. Static musl cannot load the host GPU drivers that SDL uses (RS Part III 2.3).
+3. Static musl cannot load the host GPU drivers that SDL uses.
 
 **Offline (SR-08).** `third_party/manifest.toml` pins these items by SHA-256:
 
@@ -521,7 +542,7 @@ A setup command does a check of them. No step downloads files.
 **How it can be incorrect.**
 
 - Zig changes quickly between versions. **Mitigation:** pin one version. A toolchain update is a deliberate change with a full test run.
-- A large game gives a large generated C file, and the compile time can go above the SR-07 quota. **Mitigation:** divide the generated C into units that compile in parallel. Measure at v0.2 (section 19 item 12). <!-- owner decision 6, 2026-12-05 -->
+- A large game gives a large generated C file, and the compile time can go above the SR-07 quota. **Mitigation:** divide the generated C into units that compile in parallel. Measure at v0.2 (section 19 item 12).
 
 ---
 
@@ -529,19 +550,21 @@ A setup command does a check of them. No step downloads files.
 
 **Decision.** `sp-oracle` links `libatari800` and the SallyPort development emulator (hardware library plus interpreter). It gives the two the same image, settings and input recording. It compares each frame, and it compares the memory at set frames (TR-02). It writes the data for each mismatch (OR-03). A second adapter operates AltirraSDL headless through its bridge protocol for the role of timing arbiter (IR-02).
 
-The harness design does not change for decision 6. For a translated executable, the harness reads the frame hashes and memory hashes from its `--verify` mode. TC-03 applies to the translated executable from v0.2. <!-- owner decision 6, 2026-12-05 -->
+For a translated executable, the harness reads the frame hashes and memory hashes from its `--verify` mode. TC-03 applies to the translated executable from v0.2.
 
 **Alternative.** Compare with screenshots that an emulator saved.
 
 **Why.**
 
-1. `libatari800` gives a step for each frame and full access to the machine state (RS Part II C.11). Thus the harness can compare memory, not only pictures.
-2. A different program keeps GPL code out of the outputs (AR-06). It also keeps GPL code out of the port tool, so that the license decision for the tool stays open. (xAI recommended that the port tool include the oracle as a verify command. That links `libatari800` into the tool. SallyPort did not accept this recommendation.)
+1. `libatari800` gives a step for each frame and full access to the machine state. Thus the harness can compare memory, not only pictures.
+2. A different program keeps GPL code out of the outputs (AR-06). It also keeps atari800 code out of the port tool, so that a change of license or a dual license stays possible. (xAI recommended that the port tool include the oracle as a verify command. That links `libatari800` into the tool. SallyPort did not accept this recommendation.)
 3. CI enforces the boundary. The link lines of the runtime and of the outputs must not contain `libatari800` or other GPL objects (OPR-05).
+
+**RANDOM values.** atari800 7.2.1 calculates RANDOM from its own horizontal position, which is 1 or 2 cycles different from the hardware cycle. For a compare, the harness records each RANDOM value that the atari800 CPU reads, and the core CPU gets the same values. On Linux, the linker flag `--wrap=POKEY_GetByte` makes the record. zig 0.17.1 for Windows does not support it, so for a Windows target `harness/oracle/wrap_symbol.cmake` renames the symbol in a copy of `libatari800.a` in the build folder (with `objcopy`). The result is the same as `--wrap`, and atari800 does not change.
 
 **Settings parity.** The harness sets the oracle to the same configuration as the port: machine model, region, OS image, BASIC condition, SIO patch mode and boot script. A test with different settings is not applicable (SUCCESS_CRITERIA section 4 item 4).
 
-**How it can be incorrect.** The oracle has its own defects. atari800 records Acid800 failures in WSYNC, DLI and POKEY timer tests (RS Part II C.12). **Mitigation:** the oracle disagreement policy and the Altirra adapter.
+**How it can be incorrect.** The oracle has its own defects. atari800 records Acid800 failures in WSYNC, DLI and POKEY timer tests. **Mitigation:** the oracle disagreement policy and the Altirra adapter.
 
 ---
 
@@ -567,7 +590,7 @@ Level d is heuristic. The batch report shows it, but BC-03 uses level e. Level e
 
 **Determinism (FR-26, TC-01).** The hardware library and the translated code use only integer arithmetic. It does not read the host clock, a random source or an uninitialized value. The power-on RAM pattern is a fixed constant. Input comes only from the input recording or from the platform layer, which reads it one time for each frame.
 
-**Error handling.** Parsers give an error code and a message (SR-01). The core does not stop the host program on bad guest behavior. A CPU JAM opcode stops the CPU as on hardware, and the overlay shows it. A missed-code stop is a controlled stop with a report (section 6). <!-- owner decision 6, 2026-12-05 --> On toolchain errors, the tool stops with a clear message and records the errors in the port report.
+**Error handling.** Parsers give an error code and a message (SR-01). The core does not stop the host program on bad guest behavior. A CPU JAM opcode stops the CPU as on hardware, and the overlay shows it. A missed-code stop is a controlled stop with a report (section 6). On toolchain errors, the tool stops with a clear message and records the errors in the port report.
 
 **Security.**
 
@@ -575,27 +598,27 @@ Level d is heuristic. The batch report shows it, but BC-03 uses level e. Level e
 - Generated C contains only numeric literals and generated identifiers (SR-05). No string from the image goes into generated code.
 - Quotas (SR-07). The parser sets these limits at v0.1, and it does a check of the image size before all other steps: cartridge 1 MB, XEX 1 MB, ATR 16 MB, CAS 2 MB.
 
-  Capture: 36000 frames (10 minutes of machine time) for each run, set at v0.2. Translation (from v0.2): 50000 translated blocks, 32 MB generated C, 300 s compiler time. <!-- AI review 20261205-163343: xai, openai --> <!-- owner decision 6, 2026-12-05 -->
+  Capture: 36000 frames (10 minutes of machine time) for each run, set at v0.2. Translation (from v0.2): 50000 translated blocks, 32 MB generated C, 300 s compiler time.
 - Tool writes and compiler starts (SR-09). The tool writes only in two locations:
-  - The output folder that the user names. This includes the capture database (`<out>/.sallyport-capture/`). The tool does not delete it after a port (section 6). <!-- owner decision 6, 2026-12-05 -->
+  - The output folder that the user names. This includes the capture database (`<out>/.sallyport-capture/`). The tool does not delete it after a port (section 6).
   - A work folder that the tool makes in the output folder (`<out>/.sallyport-work/<image SHA-256>/`).
 
-  It makes all file names from internal values (the image hash, fixed names). It starts the compiler with an argument vector, not through a shell. The environment is clean and holds only the variables that zig uses. After a satisfactory port, it deletes the work folder, unless the user sets `--keep-work`. <!-- AI review 20261205-163343: openai -->
+  It makes all file names from internal values (the image hash, fixed names). It starts the compiler with an argument vector, not through a shell. The environment is clean and holds only the variables that zig uses. After a satisfactory port, it deletes the work folder, unless the user sets `--keep-work`.
 - No network code links into the tool or the executable (SR-02).
 - The executable writes only to its user data folder (SR-03): the SDL preference path for "SallyPort/<image SHA-256>".
 
 **Observability.** The tool logs each step with its duration (OR-01). The debug overlay of the executable shows frame time, audio fill, guard checks and variant selections (OR-02). A crash report holds the hardware library state and the last part of the register log (OR-04).
 
-**Hardware citations (MR-02).** Each core function that models hardware behavior has a `HWREF: <document> <section>` comment, for example `HWREF: Altirra HRM 4.9`. A CI script counts the core functions that have no `HWREF`, and it shows them in each build report. <!-- AI review 20261205-163343: openai -->
+**Hardware citations (MR-02).** Each core function that models hardware behavior has a `HWREF: <document> <section>` comment, for example `HWREF: Altirra HRM 4.9`. A CI script counts the core functions that have no `HWREF`, and it shows them in each build report.
 
-**CI (OPR-02, OPR-05, OPR-06).** CI runs on Windows hosts and Linux hosts. Each commit starts these steps: <!-- AI review 20261205-163343: openai -->
+**CI (OPR-02, OPR-05, OPR-06).** CI runs on Windows hosts and Linux hosts. Each commit starts these steps:
 
 - Build the two targets.
 - Unit tests, `tests/cpu_single_step` and determinism.
 - The oracle test on the freely licensed titles (MVP reference set).
 - Fuzz smoke tests.
 - The link-line check for GPL objects.
-- The link-line check for the interpreter: no output link line contains `libsally_interp` or `cpu_interp` (AR-07, OPR-06, TC-14). <!-- owner decision 6, 2026-12-05 -->
+- The link-line check for the interpreter: no output link line contains `libsally_interp` or `cpu_interp` (AR-07, OPR-06, TC-14).
 - Co-simulation (TC-04) on the MVP reference set.
 - The `HWREF` count.
 - The repository hygiene check (TC-22).
@@ -607,8 +630,6 @@ The oracle harness is a different CI task and a different build target. The corp
 ---
 
 ## 15. Module layout
-
-<!-- owner decision 6, 2026-12-05: the interpreter is tool-only. The folders capture/ and translate/ replace xlate/. -->
 
 ```
 sallyport/
@@ -632,8 +653,9 @@ sallyport/
   runtime/         dispatcher, guards, missed-code stop and snapshot, verify mode, executable main
   platform/        SDL3 video, audio, input, overlay
   render/          stage 1 (palette, scaling, shader); stage 2 and 3 later
+  audio/           audio stages 1 to 3 (band-limited output, stereo, voices); reads the audio log and the register log only
   tool/            sallyport CLI: detect, probe, port, play, batch, report, toolchain driver
-  harness/         sp-oracle (links libatari800, never linked into outputs), compare, align
+  harness/         sp_run (core alone: hashes, speed), sp-oracle (links libatari800, never linked into outputs), compare, align, probes
   tests/           unit tests, cpu single-step, determinism, oracle, cosim, fuzz, perf, link-line checks
   third_party/     pinned sources and manifest.toml (SR-08)
   tools/           developer scripts (corpus_scan.py)
@@ -644,8 +666,6 @@ Build: CMake builds the hardware library, runtime and SDL3 static libraries for 
 ---
 
 ## 16. Data flow: one port
-
-<!-- owner decision 6, 2026-12-05 -->
 
 ```mermaid
 sequenceDiagram
@@ -699,8 +719,6 @@ sequenceDiagram
 
 ## 17. Failure modes
 
-<!-- owner decision 6, 2026-12-05: the missed-code stop is the primary new failure mode. -->
-
 | Failure | What shows it | Recovery |
 |---------|---------------|----------|
 | Missed code (the executable gets to code that the capture did not see) | Missed-code stop: window message, report with snapshot | `sallyport port --resume-capture <report>`. Add input with `sallyport play`. |
@@ -721,12 +739,10 @@ sequenceDiagram
 
 ## 18. Version boundary
 
-<!-- owner decision 6, 2026-12-05: new milestone map. Version numbers stay. -->
-
 | Version | In | Waits |
 |---------|----|-------|
-| v0.1 Truth | Sections 2 to 5, 12. Hardware library and interpreter (the development emulator), headless. 800 48K NTSC. AltirraOS 800. The 5 standard cartridges match the oracle (TC-03 on the development emulator). Entry gate E1 to E5 (`tasks/todo.md`) | All other items |
-| v0.2 First native port | Section 6 for standard 8K/16K cartridges (capture and translation), sections 10 and 11, port command, register log, the two OS targets. Output executable with the hardware library and no interpreter. Gate: TC-04 with 0 differences, TC-03 on the translated executable for the 5 cartridges, TC-14 link-line check | Other formats |
+| v0.1 Truth | Sections 2 to 5, 12. Hardware library and interpreter (the development emulator), headless. 800 48K NTSC. AltirraOS 800. The 5 standard cartridges match the oracle (TC-03 on the development emulator). Entry gate E1 to E5 | All other items |
+| v0.2 First native port | Section 6 for standard 8K/16K cartridges (capture and translation), sections 10 and 11, port command, register log, audio stage 1, the two OS targets. Output executable with the hardware library and no interpreter. Gate: TC-04 with 0 differences, TC-03 on the translated executable for the 5 cartridges, TC-14 link-line check | Other formats |
 | v0.3 XEX | XEX loader (section 7). Capture database (FR-48). `sallyport play` (FR-45). Missed-code stop and `--resume-capture` (FR-47). Section 13 batch. XL 64K | Self-modifying code, disks |
 | v0.4 Self-modifying code | Operand-dynamic translation, variants, page-version guards (FR-43, FR-49). Corpus statistics of run-time code (TC-13) | Disks |
 | v0.5 | XEGS, SIOV trap, k-file ATR boot, 130XE, PAL | Serial bus mode |
@@ -734,7 +750,7 @@ sequenceDiagram
 | v0.7 | CAS, BASIC, boot scripts | DOS-file ATR, writes |
 | v0.8 | DOS-file ATR, write overlay, user-supplied OS | Stage 2 |
 | v1.0 | Corpus targets (BC-03) | Stage 2 |
-| v1.x | Stage 2 and 3 renderers, packs, multi-disk, paddles, lightgun | |
+| v1.x | Stage 2 and 3 renderers, packs, audio stage 3, multi-disk, paddles, lightgun | |
 
 Note: section 8 moves the SIOV trap (FR-31) to v0.5, because k-file ATR titles boot through it. REQUIREMENTS FR-31 has this milestone.
 
@@ -742,28 +758,25 @@ Note: section 8 moves the SIOV trap (FR-31) to v0.5, because k-file ATR titles b
 
 ## 19. Open questions
 
-**v0.1 entry gate.** Close questions 1 to 4 before the work on the core loop code starts (section 4 and section 5 entry gates). <!-- AI review 20261205-163343: xai, openai -->
+**v0.1 entry gate.** Close questions 1 to 4 before the work on the core loop code starts (section 4 and section 5 entry gates).
 
-1. **AltirraOS image source.** Closed on 2026-12-05 (owner decision 7). SallyPort uses AltirraOS 3.11 and Altirra BASIC 1.58 from atari800 7.2.1. MADS 2.1.9 builds the three images from the `emuos/` source files of atari800, and the result is byte-identical to the `src/roms/` arrays. The source files and the arrays have the all-permissive notice. `third_party/manifest.toml` gives the hashes.
+1. **AltirraOS image source.** Closed on 2026-12-05. SallyPort uses AltirraOS 3.11 and Altirra BASIC 1.58 from atari800 7.2.1. MADS 2.1.9 builds the three images from the `emuos/` source files of atari800, and the result is byte-identical to the `src/roms/` arrays. The source files and the arrays have the all-permissive notice. `third_party/manifest.toml` gives the hashes.
 2. **Frame contract.** `DOC/README.libatari800` (examined on 2026-12-05) gives the buffer as "an array of 384x240 bytes in scan line order". Each byte is a palette index, with the hue in the high 4 bits and the luminance in the low 4 bits. This agrees with section 5. Make sure of the crop and the frame-end scan line (section 5).
-3. **Timing contract.** Compare each rule in section 4 with the HRM text, and record it in `docs/timing_contract.md`. The DMA halt rule (all cycles) and the WSYNC rules agree with HRM chapter 2 and 4.9 (examined on 2026-12-05).
+3. **Timing rules.** Closed: each rule in section 4 was compared with the HRM text. The DMA halt rule (all cycles) and the WSYNC rules agree with HRM chapter 2 and 4.9.
 4. **Single-step test set.** Make sure of the SingleStepTests 65x02 set, and how it processes the undocumented opcodes that are not stable (for example $8B, $AB).
-5. **Translation and speed.** Is the translated executable in its CPU budget (NFR-01, TC-10, TC-11) with a boundary check for each instruction and a bus access for each cycle? <!-- owner decision 6, 2026-12-05 -->
-6. **Stage 2 sprite identity.** How to give a stable identity to a multiplexed player across DLI bands (RS 5 item 4). Do a research spike before v1.x. Candidate heuristic (Gemini): monitor the adjacent vertical segments of each player across DLI bands. Give each segment an identity from its graphics bytes, its color and the history of its position.
+5. **Translation and speed.** Is the translated executable in its CPU budget (NFR-01, TC-10, TC-11) with a boundary check for each instruction and a bus access for each cycle?
+6. **Stage 2 sprite identity.** How to give a stable identity to a multiplexed player across DLI bands. Do a research spike before v1.x. Candidate heuristic (Gemini): monitor the adjacent vertical segments of each player across DLI bands. Give each segment an identity from its graphics bytes, its color and the history of its position.
 7. **Multi-disk change key and disk-write user interface.** Make a decision at v0.8 and v1.x.
-8. **Project folder name.** The product is SallyPort, and the folder is `Recart_AI`. Owner decision.
+8. **Project folder name.** Closed on 2026-12-06: the folder is `SallyPort_AI`.
 9. **SIO patch timing.** Measure the cycles that the atari800 SIO patch uses for each command (v0.5 entry gate, section 7).
 10. **Serial bus mode size.** Serial bus mode with drive timing is a large quantity of work (OpenAI). Find its size before v0.6 starts.
-11. **Capture coverage for each class.** How much of the code that a player gets to does the capture find, for cartridges, XEX and k-file ATR? How many resume-capture rounds are necessary for each title (TC-12)? <!-- owner decision 6, 2026-12-05 -->
-12. **Size of translated programs.** How large are the generated C, the compile time and the executable for each class? Do they stay in the SR-07 quotas? <!-- owner decision 6, 2026-12-05 -->
-13. **Operand-dynamic detection and opcode changes.** How does the detection process code that changes its opcodes, not only its operands (for example code that a game generates, or a branch that the game changes)? At what number do the variants become too many? <!-- owner decision 6, 2026-12-05 -->
+11. **Capture coverage for each class.** How much of the code that a player gets to does the capture find, for cartridges, XEX and k-file ATR? How many resume-capture rounds are necessary for each title (TC-12)?
+12. **Size of translated programs.** How large are the generated C, the compile time and the executable for each class? Do they stay in the SR-07 quotas?
+13. **Operand-dynamic detection and opcode changes.** How does the detection process code that changes its opcodes, not only its operands (for example code that a game generates, or a branch that the game changes)? At what number do the variants become too many?
 
 ---
 
 ## Appendix A. Requirements to architecture
-
-<!-- AI review 20261205-163343: openai, xai -->
-<!-- owner decision 6, 2026-12-05: FR-48, FR-49, AR-07, OPR-06 and TC-14 added. The word "conditional" is removed. -->
 
 Each MUST group and the section that satisfies it. SUCCESS_CRITERIA section 3.1 maps the same groups to tests.
 
@@ -781,6 +794,7 @@ Each MUST group and the section that satisfies it. SUCCESS_CRITERIA section 3.1 
 | FR-50 to FR-55 | 10 |
 | FR-60 to FR-62, FR-67 | 4 (register log), 10 |
 | FR-63 to FR-66 (vNext) | 19 item 6 (open) |
+| FR-68 to FR-71 (audio enhancement) | 10 |
 | FR-70 | 8 |
 | NFR-01 to NFR-08 | 2, 10, 11 |
 | SR-01, SR-05, SR-07 | 6, 8, 14 |

@@ -1,8 +1,8 @@
 /*
  * test_gtia.c - slice S5: GTIA playfield colors, players and missiles,
  * priority, collisions, write delays, GTIA modes, CONSOL and triggers, the
- * frame buffer and the register log. Each test names its rule in
- * docs/timing_contract.md (GTI-xx) or the HRM section.
+ * frame buffer and the register log. Each test names its rule by the HRM
+ * chapter 6 section.
  *
  * The machine is the flat 64K RAM map with GTIA on page $D0 and ANTIC on
  * page $D4. Most tests run ANTIC alone and write the registers on a given
@@ -142,8 +142,8 @@ static unsigned first_change(unsigned line, unsigned from, uint8_t old)
     return 0;
 }
 
-/* GTI-01, GTI-02, frame contract section 3: visible range, playfield
- * positions for the three widths, buffer row and column mapping. */
+/* HRM 6.2 "Horizontal positions": visible range, playfield positions for
+ * the three widths; buffer row r = line r + 8, column c = position $20 + c / 2. */
 static void test_positions(void)
 {
     static const struct { uint8_t dmactl; unsigned first, last; } w[3] = {
@@ -172,8 +172,9 @@ static void test_positions(void)
     }
 }
 
-/* GTI-03, GTI-04, open item 7: a color write on cycle 65 shows at $83, on
- * cycle 66 at $85 (position 2 * cycle + 1). */
+/* HRM 6.10 Table 18: a color write on cycle 65 shows at $83, on cycle 66 at
+ * $85 (position 2 * cycle + 1, as in Altirra 4.40 and atari800; the HRM
+ * anchor is 2 color clocks earlier). */
 static void test_color_delay(void)
 {
     boot(0);
@@ -190,7 +191,7 @@ static void test_color_delay(void)
     CHECK_EQ(pix(22, 0x80), 0x0E);
 }
 
-/* GTI-04: for a write on cycle 65, PRIOR bits 0-3 and 5 at $84, bit 4 at
+/* HRM 6.10 Table 18: for a write on cycle 65, PRIOR bits 0-3 and 5 at $84, bit 4 at
  * $85, bits 6-7 at $85. */
 static void test_prior_delay(void)
 {
@@ -234,7 +235,7 @@ static void test_prior_delay(void)
     CHECK_EQ(pix(20, 0x85), 0xF6); /* mode 11: hue 15 OR COLBK */
 }
 
-/* GTI-04, GTI-05: a GRAFP0 write on cycle 65 has its effect at $85, only
+/* HRM 6.5, 6.10: a GRAFP0 write on cycle 65 has its effect at $85, only
  * at a trigger. HPOS on cycle 65 has its effect at $87. */
 static void test_pm_delay(void)
 {
@@ -270,7 +271,7 @@ static void test_pm_delay(void)
     CHECK_EQ(first_change(22, 0x22, 0x02), 0x86);
 }
 
-/* GTI-05: a size change has its effect at once with the current shift
+/* HRM 6.5 "Mid-image size changes": a size change has its effect at once with the current shift
  * state; a GRAF change in an image does not change it. */
 static void test_size_graf_mid_image(void)
 {
@@ -291,7 +292,7 @@ static void test_size_graf_mid_image(void)
     CHECK_EQ(first_change(22, 0x22, 0x02), 0);
 }
 
-/* GTI-06: a move to the right gives a second image; a move to the left
+/* HRM 6.5 "Player/missile positioning": a move to the right gives a second image; a move to the left
  * gives no image; the shift registers run in horizontal blank. */
 static void test_retrigger(void)
 {
@@ -358,7 +359,7 @@ static void test_lockup(void)
     CHECK_EQ(pix(21, 0x61), 0x02); /* the trigger at $60 ends it */
 }
 
-/* GTI-07: DMA loads with GRACTL; the latch keeps its value when GRACTL
+/* HRM 6.5 "Player/missile graphics DMA": DMA loads with GRACTL; the latch keeps its value when GRACTL
  * stops the loads; VDELAY loads only on odd lines. */
 static void test_pm_dma(void)
 {
@@ -476,7 +477,7 @@ static void test_phantom_pm(void)
     CHECK_EQ(pix(40, 0xB0), 0x02);
 }
 
-/* GTI-09, invariant 3: collisions, HITCLR, the visible area only, and a
+/* HRM 6.6, ARCHITECTURE catch-up invariant 3: collisions, HITCLR, the visible area only, and a
  * read in the line sees only the part that the beam passed. */
 static void test_collisions(void)
 {
@@ -515,7 +516,7 @@ static void test_collisions(void)
     CHECK_EQ(gr(CYC(31, 100), P0PF), 0x01); /* GTIA done to $C9 */
 }
 
-/* GTI-10, HRM 6.8: hires pixels; PF1 luminance; PF2 collision only for a 1
+/* HRM 6.6, 6.8: hires pixels; PF1 luminance; PF2 collision only for a 1
  * bit in the pair. */
 static void test_hires(void)
 {
@@ -738,7 +739,7 @@ static void test_text(void)
     CHECK_EQ(pixr(24, 0x34), 0x94);
 }
 
-/* GTI-11, HRM 6.11, 6.1: CONSOL, triggers and latch, PAL register,
+/* HRM 6.11, 6.1: CONSOL, triggers and latch, PAL register,
  * mirrors, power-on values. */
 static void test_io(void)
 {
@@ -803,11 +804,11 @@ static void test_frame_and_log(void)
 }
 
 /*
- * The CPU program of harness/probe/delay/delay.asm (docs/timing_contract.md
- * section 6.1): STA WSYNC, a delay, write X to the register, 6 NOP, write
+ * The CPU program of harness/probe/delay/delay.asm: STA WSYNC, a delay, write X to the register, 6 NOP, write
  * Y, JMP. atari800 gave the first changed position on row 100 (measured on
- * 2026-12-05). This is the oracle measurement of open item 7: the core
- * must give the same position, except for disagreement D11.
+ * 2026-12-05). The core must give the same position, except for PRIOR
+ * bits 0-3 and 5: atari800 uses 3 cc, the HRM and Altirra 4.40 use 2 cc,
+ * and the core follows Altirra.
  */
 static void delay_program(unsigned test, unsigned shift, unsigned want_cycle, unsigned want_pos)
 {
@@ -912,7 +913,7 @@ static void test_delay_program(void)
     delay_program(5, 0, 59, 0x79); /* mode 11: 3 cc */
     delay_program(5, 1, 61, 0x7D);
     /* PRIOR bits 0-3: atari800 $79, the core $78 (2 cc, Altirra value,
-     * disagreement D11). */
+     * atari800 uses 3 cc). */
     delay_program(6, 0, 59, 0x78);
     delay_program(6, 1, 61, 0x7C);
 }

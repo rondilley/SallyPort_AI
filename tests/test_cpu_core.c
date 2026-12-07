@@ -1,7 +1,7 @@
 /*
  * test_cpu_core.c - CPU tests that the TC-02 test set does not cover:
  * reset, KIL, the ANE and LXA formulas, the micro-op table, and the interrupt
- * rules CPU-07 to CPU-14 of docs/timing_contract.md (Altirra HRM 3.4, 4.8).
+ * rules of Altirra HRM 3.4 and 4.8.
  *
  * Each test runs real 6502 code in the interpreter on the flat 64 KB bus.
  * Usage: test_cpu_core [--list]   (--list prints the micro-ops of each opcode)
@@ -87,7 +87,7 @@ static void test_reset(void)
     CHECK(tr[5].addr == 0xFFFC && tr[6].addr == 0xFFFD);
 }
 
-/* HWREF: docs/cpu_test_set.md section 2, Altirra HRM 3.5 (KIL locks the CPU
+/* HWREF: Altirra HRM 3.5 (KIL locks the CPU
  * until reset; it does not respond to interrupts). */
 static void test_kil(void)
 {
@@ -110,8 +110,8 @@ static void test_kil(void)
     CHECK(cpu.pc == RESET_H);
 }
 
-/* ANE and LXA follow Altirra 4.40 (no constant). HWREF: docs/cpu_test_set.md
- * section 2. */
+/* ANE and LXA follow Altirra 4.40 (no constant), the arbiter when the
+ * sources disagree. HWREF: Altirra HRM 3.5. */
 static void test_ane_lxa(void)
 {
     static const uint8_t ane[] = {0x8B, 0xFF};
@@ -142,7 +142,7 @@ static void test_ane_lxa(void)
 /* SHA, SHX, SHY and TAS follow Altirra 4.40 where the TC-02 test data
  * differs: the dummy cycle reads at PC, and TAS on a page cross writes
  * S and (indexed high byte + 1) to the indexed address.
- * HWREF: docs/cpu_test_set.md section 2, Altirra HRM 3.5. */
+ * HWREF: Altirra HRM 3.5. */
 static void test_sh_altirra(void)
 {
     sally_bus_cycle tr[8];
@@ -193,7 +193,7 @@ static void test_table(int list)
 /* ---- Interrupts ---------------------------------------------------------- */
 
 /* IRQ entry: 7 cycles, B clear in the pushed byte, I set, IRQ vector.
- * HWREF: docs/timing_contract.md CPU-06, CPU-08. */
+ * HWREF: Altirra HRM 3.4 "Interrupt timing". */
 static void test_irq_entry(void)
 {
     setup();
@@ -215,7 +215,7 @@ static void test_irq_entry(void)
 
 /* NMI at cycle 8 gives the earliest entry at cycle 10. NMI at cycle 9 with
  * 2-cycle instructions gives entry at cycle 12.
- * HWREF: docs/timing_contract.md CPU-14, Altirra HRM 4.8 "Interrupt dispatch
+ * HWREF: Altirra HRM 4.8 "Interrupt dispatch
  * timing", "DLI timing". */
 static void test_nmi_latency(void)
 {
@@ -229,7 +229,8 @@ static void test_nmi_latency(void)
     CHECK(run_until_handler(NMI_H, 20) == 12);
 }
 
-/* An NMI edge is taken one time only. HWREF: CPU-08. */
+/* An NMI edge is taken one time only. HWREF: Altirra HRM 3.4 (level and
+ * edge interrupts). */
 static void test_nmi_edge_once(void)
 {
     setup();
@@ -241,7 +242,7 @@ static void test_nmi_edge_once(void)
 }
 
 /* CLI: the pending IRQ comes after the next instruction.
- * HWREF: CPU-09, Altirra HRM 3.4 "Clearing I with an interrupt pending". */
+ * HWREF: Altirra HRM 3.4 "Clearing I with an interrupt pending". */
 static void test_cli_delay(void)
 {
     static const uint8_t code[] = {0x58, 0xEA, 0xEA}; /* CLI NOP NOP */
@@ -259,7 +260,8 @@ static void test_cli_delay(void)
     CHECK(bus.ram[0x01FE] == ((PROG + 2) & 0xFF)); /* return after the NOP */
 }
 
-/* PLP that clears I: the same one-instruction delay. HWREF: CPU-09. */
+/* PLP that clears I: the same one-instruction delay.
+ * HWREF: Altirra HRM 3.4 "Clearing I with an interrupt pending". */
 static void test_plp_delay(void)
 {
     static const uint8_t code[] = {0x28, 0xEA, 0xEA}; /* PLP NOP NOP */
@@ -279,7 +281,7 @@ static void test_plp_delay(void)
 }
 
 /* CLI + SEI: the IRQ comes after SEI, and the pushed byte has I set.
- * HWREF: CPU-10, Altirra HRM 3.4 "Setting the I flag with an interrupt pending". */
+ * HWREF: Altirra HRM 3.4 "Setting the I flag with an interrupt pending". */
 static void test_cli_sei(void)
 {
     static const uint8_t code[] = {0x58, 0x78, 0xEA}; /* CLI SEI NOP */
@@ -296,7 +298,8 @@ static void test_cli_sei(void)
     CHECK(bus.ram[0x01FE] == ((PROG + 2) & 0xFF));
 }
 
-/* CLI + RTI that sets I: no IRQ. HWREF: CPU-10. */
+/* CLI + RTI that sets I: no IRQ.
+ * HWREF: Altirra HRM 3.4 "Setting the I flag with an interrupt pending". */
 static void test_cli_rti_sets_i(void)
 {
     static const uint8_t code[] = {0x58, 0x40}; /* CLI RTI */
@@ -318,7 +321,7 @@ static void test_cli_rti_sets_i(void)
 }
 
 /* RTI that clears I: the IRQ comes directly after RTI.
- * HWREF: CPU-09, Altirra HRM 3.4 "Clearing I with an interrupt pending". */
+ * HWREF: Altirra HRM 3.4 "Clearing I with an interrupt pending". */
 static void test_rti_immediate(void)
 {
     static const uint8_t code[] = {0x40}; /* RTI */
@@ -340,7 +343,7 @@ static void test_rti_immediate(void)
 
 /* PLP that clears I, then SEI: the HRM text says no IRQ. Altirra 4.40 (the
  * arbiter) gives the IRQ after SEI, with I set in the pushed byte. This test
- * records the Altirra behavior (docs/cpu_test_set.md section 2). */
+ * records the Altirra behavior. */
 static void test_plp_sei_altirra(void)
 {
     static const uint8_t code[] = {0x28, 0x78, 0xEA}; /* PLP SEI NOP */
@@ -360,7 +363,7 @@ static void test_plp_sei_altirra(void)
 
 /* A taken branch with no page cross delays the interrupt by one instruction.
  * A taken branch that crosses a page does not.
- * HWREF: CPU-11, Altirra HRM 3.4 "Taken branch delay". */
+ * HWREF: Altirra HRM 3.4 "Taken branch delay". */
 static void test_branch_delay(void)
 {
     /* At cycle 0: BNE +0 (taken, no page cross, cycles 0 to 2). NMI at
@@ -392,10 +395,10 @@ static void test_branch_delay(void)
 /* Poll point of each opcode: after the second-to-last cycle. An instruction
  * of n cycles (cycles 0 to n - 1) sees an NMI edge on cycle n - 2, and does
  * not see an edge on cycle n - 1. Not checked: KIL (no poll), BRK (an
- * interrupt sequence) and a taken branch with no page cross (CPU-11, see
+ * interrupt sequence) and a taken branch with no page cross (see
  * test_branch_delay). The operand bytes are the $EA fill, so a taken branch
  * crosses a page here.
- * HWREF: docs/timing_contract.md CPU-07, CPU-14, Altirra HRM 3.4 "Interrupt
+ * HWREF: Altirra HRM 3.4 "Interrupt
  * timing". */
 static int is_branch(unsigned op)
 {
@@ -443,7 +446,7 @@ static void test_poll_points(void)
 /* IRQ sequence from cycle s = 2. NMI at s + 3: the NMI takes over the
  * sequence. NMI at s + 4: the NMI is lost. NMI at s + 5: the IRQ handler's
  * first instruction runs, then the NMI.
- * HWREF: CPU-12, CPU-13, Altirra HRM 3.4 "Overlapping interrupts" (Figure 2),
+ * HWREF: Altirra HRM 3.4 "Overlapping interrupts" (Figure 2),
  * 4.8 "Interrupt dispatch timing" (IRQ at cycles 5 to 9, NMI at cycle 8). */
 static void test_irq_nmi_overlap(void)
 {
@@ -485,7 +488,7 @@ static void test_irq_nmi_overlap(void)
 }
 
 /* BRK at cycle 0, NMI at cycle 3: the NMI vector, with B set in the pushed
- * byte. HWREF: CPU-12, Altirra HRM 3.4 "Overlapping interrupts". */
+ * byte. HWREF: Altirra HRM 3.4 "Overlapping interrupts". */
 static void test_brk_hijack(void)
 {
     static const uint8_t code[] = {0x00, 0x00};
@@ -510,7 +513,7 @@ static void test_brk_hijack(void)
 
 /* After an NMI sequence, the first handler instruction always runs, also if
  * a second NMI edge came during the sequence.
- * HWREF: CPU-13, Altirra HRM 3.4 "Consecutive interrupts". */
+ * HWREF: Altirra HRM 3.4 "Consecutive interrupts". */
 static void test_consecutive(void)
 {
     setup();

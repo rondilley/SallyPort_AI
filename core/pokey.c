@@ -40,8 +40,8 @@ static uint8_t irqen_as_of(const sally_pokey *p, uint64_t x)
 
 /* IRQEN bits in effect for an interrupt that shows on cycle v.
  * HWREF: HRM 5.7 "Enable/disable timing": an enable must occur a minimum of
- * 4 cycles before the source shows, a disable a minimum of 2 cycles before
- * (docs/timing_contract.md POK-08). The model: a bit latches only if it is
+ * 4 cycles before the source shows, a disable a minimum of 2 cycles
+ * before. The model: a bit latches only if it is
  * set in IRQEN as of v - 4 and as of v - 2. The HRM does not give the case
  * of two writes in 4 cycles; this model gives one result for it. */
 static uint8_t irqen_for(const sally_pokey *p, uint64_t v)

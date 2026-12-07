@@ -1,7 +1,7 @@
 /*
  * steal_map.c - prints the ANTIC steal map of one scan line, one character
  * for each cycle 0 to 113. Used by tools/hrm_dma_charts.py to compare the
- * core with the DMA charts of HRM 4.14 (docs/timing_contract.md open item 10).
+ * core with the DMA charts of HRM 4.14 (PDF pages 90 to 96).
  *
  * Usage: sally_steal_map MODE WIDTH HSCROL FIRST
  *   MODE    ANTIC mode, hexadecimal 2 to F

@@ -38,7 +38,7 @@ void sally_cpu_step(sally_cpu *c, sally_bus *b)
         return;
     }
     SP_REPOLL;
-    /* HWREF: docs/timing_contract.md CPU-07, Altirra HRM 3.4 "Interrupt
+    /* HWREF: Altirra HRM 3.4 "Interrupt
      * timing": interrupts only at an instruction boundary, NMI first. */
     if (c->nmi_pend) {
         c->nmi_pend = 0;

@@ -1,10 +1,10 @@
 /*
- * cpu_single_step.c - TC-02: the SingleStepTests 65x02 "6502" set
- * (docs/cpu_test_set.md) against the interpreter.
+ * cpu_single_step.c - TC-02: the SingleStepTests 65x02 "6502/v1" set
+ * (https://github.com/SingleStepTests/65x02, MIT) against the interpreter.
  *
  * For each test: load the initial state, run one instruction, and compare the
  * end registers, the end RAM and each bus cycle (address, value, read or
- * write). Scope (docs/cpu_test_set.md section 3):
+ * write). Scope:
  *   - KIL opcodes: not run.
  *   - ANE $8B and LXA $AB: bus cycles only (SallyPort follows Altirra).
  *   - SHA $93 $9F, SHX $9E, SHY $9C, TAS $9B: all but the dummy cycle (the
@@ -420,7 +420,7 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/a9.json", argv[1]);
     probe = fopen(path, "rb");
     if (probe == NULL) {
-        printf("SKIP: test data not found in %s (docs/cpu_test_set.md)\n", argv[1]);
+        printf("SKIP: test data not found in %s (SALLY_SINGLESTEP_DIR)\n", argv[1]);
         return SKIP_CODE;
     }
     fclose(probe);

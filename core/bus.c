@@ -141,10 +141,10 @@ static void dma_wait(sally_bus *b)
         b->cycle++;
 }
 
-/* HWREF: docs/timing_contract.md CPU-02, Altirra HRM 3.3 "Dead memory cycles":
+/* HWREF: Altirra HRM 3.3 "Dead memory cycles":
  * one access for each cycle, also on dummy cycles.
  * RDY: HRM 4.9 "Bus activity during WSYNC" (the CPU repeats its read cycle
- * while RDY is low; docs/timing_contract.md ANT-32). */
+ * while RDY is low, and a read-sensitive address sees each read). */
 uint8_t sally_bus_read(sally_bus *b, uint16_t addr)
 {
     uint64_t start = b->cycle;
@@ -216,7 +216,7 @@ uint8_t sally_bus_dma_read(sally_bus *b, uint16_t addr)
     return v;
 }
 
-/* HWREF: docs/timing_contract.md CPU-08, Altirra HRM 3.4 "Level-based vs.
+/* HWREF: Altirra HRM 3.4 "Level-based vs.
  * edge-based interrupts" (the CPU latches the NMI edge). */
 void sally_bus_assert_nmi(sally_bus *b, uint64_t cycle)
 {
@@ -226,7 +226,7 @@ void sally_bus_assert_nmi(sally_bus *b, uint64_t cycle)
     }
 }
 
-/* HWREF: docs/timing_contract.md CPU-08, Altirra HRM 3.4 (IRQ is a level:
+/* HWREF: Altirra HRM 3.4 (IRQ is a level:
  * the line stays asserted while one source asserts it).
  * A source set on cycle c asserts the line from cycle c. A clear on cycle c
  * makes c the first cycle with no IRQ. */

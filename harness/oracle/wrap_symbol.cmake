@@ -1,5 +1,5 @@
 # wrap_symbol.cmake - make a copy of libatari800.a that gives the effect of
-# "ld --wrap=POKEY_GetByte" (D17) for a linker that has no --wrap (zig 0.17.1
+# "ld --wrap=POKEY_GetByte" (RANDOM record) for a linker that has no --wrap (zig 0.17.1
 # for Windows ignores it). atari800 is not changed: only a copy of the
 # archive in the build folder.
 #

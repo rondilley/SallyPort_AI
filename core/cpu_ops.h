@@ -10,9 +10,9 @@
  * Rules for the code that expands these macros:
  *   - Two variables must be in scope: sally_cpu *c and sally_bus *b.
  *   - Each SP_C_* macro does exactly one bus access: one cycle.
- *     HWREF: docs/timing_contract.md CPU-02, Altirra HRM 3.3 "Dead memory cycles".
+ *     HWREF: Altirra HRM 3.3 "Dead memory cycles".
  *   - SP_POLL marks the interrupt poll point: after the second-to-last cycle.
- *     HWREF: docs/timing_contract.md CPU-07, CPU-14, Altirra HRM 3.4
+ *     HWREF: Altirra HRM 3.4
  *     "Interrupt timing", 4.8 "Interrupt dispatch timing".
  *   - The opcode fetch (SP_C_OPCODE) is cycle 1 of each instruction. The
  *     table entries give cycles 2 to n.
@@ -22,16 +22,16 @@
  *     IRQ after CLI or PLP waits one instruction, and CLI + SEI gives an IRQ
  *     with I set in the pushed status byte. RTI pulls P before its poll, so
  *     an IRQ can come directly after RTI.
- *     HWREF: docs/timing_contract.md CPU-09, CPU-10, Altirra HRM 3.4
+ *     HWREF: Altirra HRM 3.4
  *     "Clearing I with an interrupt pending", "Setting the I flag with an
  *     interrupt pending". This agrees with Altirra 4.40 (src/Altirra/h/
  *     cpumachine.inl, kIntFlag_IRQReleasePending and kIntFlag_IRQSetPending).
  *     The HRM text says that PLP + SEI and PLP + PLP give no IRQ. Altirra
- *     gives an IRQ, and Altirra is the arbiter (docs/cpu_test_set.md).
+ *     gives an IRQ, and Altirra is the arbiter when the sources disagree.
  *   - A branch polls before its second cycle, and again before the fourth
  *     cycle only if it crosses a page. Thus a taken branch with no page cross
  *     delays the interrupt by one instruction.
- *     HWREF: docs/timing_contract.md CPU-11, Altirra HRM 3.4 "Taken branch delay".
+ *     HWREF: Altirra HRM 3.4 "Taken branch delay".
  */
 #ifndef SALLY_CPU_OPS_H
 #define SALLY_CPU_OPS_H
@@ -272,7 +272,7 @@ static inline void sp_sbx(sally_cpu *c, uint8_t v)
 }
 
 /* ANE and LXA are unstable. SallyPort follows Altirra 4.40 (no constant).
- * HWREF: docs/cpu_test_set.md section 2, Altirra HRM 3.5. */
+ * HWREF: Altirra HRM 3.5. */
 static inline void sp_ane(sally_cpu *c, uint8_t v)
 {
     c->a = (uint8_t)(c->a & c->x & v);
@@ -347,7 +347,7 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
  * cycle of that access. The I flag is the value at the first poll. Thus the
  * CPU takes an interrupt that came during the WSYNC wait after the
  * instruction that follows the WSYNC write.
- * HWREF: docs/timing_contract.md ANT-33, Altirra HRM 4.9 "Interrupt delays
+ * HWREF: Altirra HRM 4.9 "Interrupt delays
  * due to WSYNC". Altirra 4.40 gets the same result in a different way:
  * NegateRDY moves the NMI assert time (src/Altirra/source/cpu.cpp). */
 #define SP_REPOLL                                                              \
@@ -376,7 +376,7 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
 #define SP_C_ADDR_LO do { c->ea = SP_RD(c->pc); SP_PC_INC; } while (0)
 #define SP_C_ADDR_HI do { c->ea = (uint16_t)(c->ea | (SP_RD(c->pc) << 8)); SP_PC_INC; } while (0)
 /* High address byte plus index. The low byte carries into the high byte
- * only in a later cycle (HWREF: docs/timing_contract.md CPU-03, Altirra HRM
+ * only in a later cycle (HWREF: Altirra HRM
  * 3.3 "Crossing page boundaries"). */
 #define SP_C_ADDR_HI_IDX(R)                                                    \
     do {                                                                       \
@@ -390,7 +390,7 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
 #define SP_C_FIX_IF_CROSSED do { if (c->crossed) (void)SP_RD(SP_UNFIXED); } while (0)
 #define SP_C_FIX do { (void)SP_RD(SP_UNFIXED); } while (0)
 /* zp,X and zp,Y: dummy read of the base address, then the index wraps in
- * page zero (HWREF: docs/timing_contract.md CPU-03). */
+ * page zero (HWREF: Altirra HRM 3.3 "Crossing page boundaries"). */
 #define SP_C_ZP_IDX(R) do { (void)SP_RD(c->ea); c->ea = (uint8_t)(c->ea + (R)); } while (0)
 /* Pointer modes. */
 #define SP_C_PTR do { c->ptr = SP_RD(c->pc); SP_PC_INC; } while (0)
@@ -408,13 +408,13 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
 #define SP_C_WRITE(VAL) do { SP_WR(c->ea, (VAL)); } while (0)
 /* Read-modify-write: read, write the old value (the dummy cycle is a write),
  * write the new value.
- * HWREF: docs/timing_contract.md CPU-04, Altirra HRM 3.3 "Dead memory cycles". */
+ * HWREF: Altirra HRM 3.3 "Dead memory cycles". */
 #define SP_C_RMW_READ do { c->data = SP_RD(c->ea); } while (0)
 #define SP_C_RMW_DUMMY(OP) do { SP_WR(c->ea, c->data); c->data = OP(c->data); } while (0)
 #define SP_C_RMW_WRITE do { SP_WR(c->ea, c->data); } while (0)
 /* SHA, SHX, SHY: the value is ANDed with the high base byte + 1. If the
  * index crossed a page, the value also replaces the high address byte.
- * HWREF: docs/cpu_test_set.md section 2, Altirra HRM 3.5, Altirra 4.40
+ * HWREF: Altirra HRM 3.5, Altirra 4.40
  * cpumachine.inl kStateReadAddrHY_SHA, kStateReadAddrHY_SHX,
  * kStateReadAddrHX_SHY, kStateReadIndYAddr_SHA. */
 #define SP_C_WRITE_SH(VAL)                                                     \
@@ -458,11 +458,11 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
     SP_POLL; SP_C_RMW_WRITE
 /* SHA, SHX, SHY and TAS: the dummy cycle is a read at PC, as in Altirra 4.40
  * (kStateWait). The TC-02 test data has the read at the address without the
- * carry. Altirra is the arbiter (docs/cpu_test_set.md section 2). */
+ * carry. Altirra is the arbiter when the sources disagree. */
 #define SP_ABI_SH(VAL, R) SP_C_ADDR_LO; SP_C_ADDR_HI_IDX(R); SP_C_DUMMY_PC; SP_POLL; SP_C_WRITE_SH(VAL)
 /* TAS (SHS): S = A and X. The value written is S and (the high byte of the
  * indexed address + 1), at the indexed address. Altirra 4.40 kStateXas. The
- * TC-02 test data differs on a page cross (docs/cpu_test_set.md section 2).
+ * TC-02 test data differs on a page cross; Altirra is the arbiter.
  * HWREF: Altirra HRM 3.5 "SHS". */
 #define SP_TAS                                                                 \
     SP_C_ADDR_LO; SP_C_ADDR_HI_IDX(SP_Y_); SP_C_DUMMY_PC; SP_POLL;             \
@@ -483,8 +483,8 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
 #define SP_IZY_SH(VAL) SP_C_PTR; SP_C_PTR_LO; SP_C_PTR_HI_IDX_Y; SP_C_DUMMY_PC; SP_POLL; SP_C_WRITE_SH(VAL)
 
 /* Relative branch. The page cross is from the address of the next
- * instruction to the target (HWREF: docs/timing_contract.md CPU-05, CPU-11,
- * Altirra HRM 3.3 "Crossing page boundaries", 3.4 "Taken branch delay"). */
+ * instruction to the target (HWREF: Altirra HRM 3.3 "Crossing page
+ * boundaries", 3.4 "Taken branch delay"). */
 #define SP_BRANCH(COND)                                                        \
     SP_POLL;                                                                   \
     do {                                                                       \
@@ -545,7 +545,7 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
 
 #define SP_JMP_ABS SP_C_ADDR_LO; SP_POLL; do { c->pc = (uint16_t)(c->ea | (SP_RD(c->pc) << 8)); } while (0)
 /* JMP (abs) does not carry into the high byte of the pointer ($xxFF then $xx00).
- * HWREF: docs/timing_contract.md CPU-03, Altirra HRM 3.3. */
+ * HWREF: Altirra HRM 3.3. */
 #define SP_JMP_IND                                                             \
     SP_C_ADDR_LO; SP_C_ADDR_HI;                                                \
     do {                                                                       \
@@ -560,7 +560,7 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
  * sequence (NMI vector). An NMI asserted on the next cycle (the status push)
  * is lost. The sequence has no poll, so the first instruction of the handler
  * always runs.
- * HWREF: docs/timing_contract.md CPU-12, CPU-13, Altirra HRM 3.4
+ * HWREF: Altirra HRM 3.4
  * "Overlapping interrupts" (Figure 2), "Consecutive interrupts", 4.8
  * "Interrupt dispatch timing". Altirra 4.40: kStateCheckNMIBlocked after
  * kStatePushPCL (src/Altirra/source/cpu.cpp).
@@ -594,8 +594,8 @@ static inline void sp_las(sally_cpu *c, uint8_t v)
     SP_C_DUMMY_PC; SP_C_DUMMY_PC;                                              \
     SP_INT_TAIL((uint8_t)((c->p & ~SP_FLAG_B) | SP_FLAG_U), (VEC))
 
-/* KIL stops the CPU. Only a reset starts it again (docs/cpu_test_set.md
- * section 2, Altirra HRM 3.5). */
+/* KIL stops the CPU. Only a reset starts it again (Altirra HRM 3.5).
+ * The TC-02 run skips the 12 KIL opcodes; tests/test_cpu_core.c covers them. */
 #define SP_KIL do { c->halted = 1; } while (0)
 
 /* ---- The opcode table ------------------------------------------------------ */

@@ -4,7 +4,7 @@
  * HWREF: Altirra HRM chapter 6 (6.1 to 6.11) for each rule below. Where
  * the HRM gives no detail, the code follows Altirra 4.40
  * (src/Altirra/source/gtia.cpp and gtiarenderer.cpp), the arbiter
- * (docs/timing_contract.md section 6).
+ * when the sources disagree.
  */
 #include "gtia.h"
 
@@ -19,8 +19,9 @@ enum {
     EV_MODE = 0x32    /* PRIOR bits 6 and 7 */
 };
 
-/* HWREF: HRM 6.10 Table 18, docs/timing_contract.md Table GTI-04
- * (owner decision 8 for PRIOR bits 4, 6 and 7). Delays in color clocks. */
+/* HWREF: HRM 6.10 Table 18. Delays in color clocks. The HRM gives a range
+ * for PRIOR bit 4 (2-3) and bits 6-7 (3-5); the core uses 3, the value
+ * measured in atari800 with harness/probe/delay/delay.asm. */
 enum {
     DELAY_COLOR = 1,
     DELAY_PRI = 2,
@@ -34,7 +35,7 @@ enum {
 };
 
 /* Visible area. HWREF: HRM 6.2 "Horizontal positions", "Vertical
- * positions"; 6.6 "Horizontal and vertical blank" (GTI-01, GTI-09). */
+ * positions"; 6.6 "Horizontal and vertical blank". */
 enum { VIS_LEFT = 0x22, VIS_RIGHT = 0xDE, FB_LEFT = 0x20, LINE_FIRST = 8, LINE_END = 248 };
 
 /* HWREF: HRM 6.5 "Shift state machine": state' = (state + 1) AND size,
@@ -291,7 +292,7 @@ static void do_clock(sally_gtia *g, const sally_antic *a, unsigned h)
         g->hires = (uint8_t)(g->mode == 0);
 
     /* HWREF: HRM 6.5 "Shift triggering and timing", "Overlapping object
-     * images" (GTI-05, GTI-06): at a position match, the shift register
+     * images": at a position match, the shift register
      * loads (OR) the graphics data, and the state goes to %00. */
     objs = (unsigned)g->hmatch[h] | g->active;
     /* Short path, the same result as the full path below: no object, mode
@@ -331,7 +332,7 @@ static void do_clock(sally_gtia *g, const sally_antic *a, unsigned h)
             if (g->hires) {
                 /* HWREF: HRM 6.8: the priority logic sees PF2; a 1 bit puts
                  * the PF1 luminance on the output; collisions see PF2 if
-                 * either pixel is 1 (GTI-10). */
+                 * either pixel is 1 (HRM 6.6 "Playfield collisions"). */
                 pf = 4u;
                 hbits = code & 3u;
                 pfc = hbits ? 4u : 0u;
@@ -399,7 +400,7 @@ static void do_clock(sally_gtia *g, const sally_antic *a, unsigned h)
 
     put_pixels(g, a, h, visible, left, right);
 
-    /* HWREF: HRM 6.6 (GTI-09): collisions only in the visible area. */
+    /* HWREF: HRM 6.6: collisions only in the visible area. */
     if ((pl | ms) && visible && h >= VIS_LEFT && h < VIS_RIGHT) {
         for (i = 0; i < 4; i++) {
             if (pl & (1u << i)) {
@@ -451,7 +452,7 @@ static void on_line_end(void *ctx, sally_antic *a, uint64_t next_cycle)
     g->cursor = 0;
 }
 
-/* HWREF: HRM 6.5 "Player/missile graphics DMA", "Vertical delay" (GTI-07):
+/* HWREF: HRM 6.5 "Player/missile graphics DMA", "Vertical delay":
  * GRACTL bit 1 (players) and bit 0 (missiles) enable the load; with the
  * VDELAY bit, the load is only on odd lines. */
 static void on_pm_dma(void *ctx, sally_antic *a, unsigned obj, uint8_t value, uint64_t cycle)
@@ -579,7 +580,7 @@ void sally_gtia_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
     case 0x1E:
         queue_add(g, write_pos(b, DELAY_HITCLR), 0x1E, value, 0);
         break;
-    default: /* 0x1F CONSOL. HWREF: HRM 6.11 "Console switches" (GTI-11). */
+    default: /* 0x1F CONSOL. HWREF: HRM 6.11 "Console switches". */
         g->consol_out = (uint8_t)(value & 0x0Fu);
         break;
     }

@@ -1,7 +1,7 @@
 /*
  * media.h - SallyPort image parsers (SR-01, SR-07, ARCHITECTURE section 17).
  *
- * Images are untrusted (CLAUDE.md invariant 6). Each parser checks the
+ * Images are untrusted input. Each parser checks the
  * image size against its quota before all other steps, checks each length
  * and offset, and rejects a malformed image with an error code. No string
  * from an image goes into a path, a compiler argument or generated code.

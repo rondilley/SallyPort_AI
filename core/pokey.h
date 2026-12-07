@@ -1,8 +1,7 @@
 /*
  * pokey.h - SallyPort POKEY: timers, timer IRQs, polynomial counters and
  * RANDOM, initialization mode, keyboard scan, pot scan, and the fixed-point
- * audio level (ARCHITECTURE sections 4 and 10, docs/timing_contract.md
- * POK-01 to POK-13).
+ * audio level (ARCHITECTURE sections 4 and 10, Altirra HRM chapter 5).
  *
  * Model. POKEY keeps its own cycle count (done) and does its cycles on
  * demand, one machine cycle at a time:
@@ -19,7 +18,7 @@
  * linked period is N + 7. STIMER on cycle W reloads all timers on W + 3 and
  * stops each borrow on W to W + 2.
  *
- * Not in this model (refer to docs/timing_contract.md section 6.5):
+ * Not in this model:
  *   - the serial port (SEROUT is ignored, the output is always idle, thus
  *     IRQST bit 3 is 0), two-tone mode and asynchronous receive,
  *   - the 1.5 cycle high-pass delay, the DAC and mixer non-linearity,
@@ -113,7 +112,8 @@ typedef struct sally_pokey {
     sally_bus *bus;
 } sally_pokey;
 
-/* Fixed power-on state (open item 8): initialization mode (SKCTL $00), all
+/* Fixed power-on state (the HRM gives none; POKEY has no reset pin, and
+ * atari800 and Altirra disagree): initialization mode (SKCTL $00), all
  * registers 0, IRQST $F7, KBCODE $00, the counters reset. */
 void sally_pokey_power_on(sally_pokey *p, sally_bus *b);
 

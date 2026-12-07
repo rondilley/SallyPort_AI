@@ -4,7 +4,7 @@ cartridges (REQUIREMENTS 11.1): TC-01 (two runs of sp_run give the same
 hashes), TC-10 (sp_run speed, optimized build) and TC-03 (sp_oracle against
 libatari800). It prints one result line for each cartridge and test.
 
-The cartridge images stay on this computer (CLAUDE.md ROM hygiene). The
+The cartridge images stay on this computer (they are copyrighted). The
 output has file names and numbers only.
 
 Usage: v01_gate.py --build DIR --os FILE --roms DIR [--frames N] [--only NAME]

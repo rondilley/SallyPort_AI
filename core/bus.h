@@ -3,7 +3,7 @@
  * (ARCHITECTURE sections 4 and 15).
  *
  * Each CPU bus access moves the machine forward by one cycle.
- * HWREF: docs/timing_contract.md CPU-02, Altirra HRM 3.3 "Dead memory cycles".
+ * HWREF: Altirra HRM 3.3 "Dead memory cycles".
  *
  * Two memory maps:
  *   - Flat: 64 KB of RAM. The CPU tests use it (the SingleStepTests data
@@ -88,7 +88,8 @@ struct sally_bus {
     /* Value of a read from an address that no device decodes.
      * 0 (default): the last value on the data bus (floating bus, 400/800).
      * 1: $FF (pulled-up bus). atari800 7.2.1 gives $FF for the 800; the oracle
-     * harness can set this (docs/timing_contract.md disagreement D12). */
+     * harness can set this. HRM 2.3 and Altirra 4.40 give the floating bus
+     * value, so the core uses 0 by default. */
     uint8_t unmapped_ff;
 
     uint8_t ram[65536];
@@ -131,8 +132,8 @@ struct sally_bus {
     uint64_t rdy_from;
     uint64_t rdy_until;
 
-    /* Interrupt poll and RDY (docs/timing_contract.md ANT-33). The CPU sets
-     * poll_cycle at its poll point. If RDY holds the CPU access directly
+    /* Interrupt poll and RDY (HRM 4.9 "Interrupt delays due to WSYNC").
+     * The CPU sets poll_cycle at its poll point. If RDY holds the CPU access directly
      * after the poll, the bus sets repoll_at to the cycle of that access, and
      * the CPU polls again at the next instruction boundary. */
     uint64_t poll_cycle;
@@ -192,11 +193,11 @@ void sally_bus_set_irq_at(sally_bus *b, uint32_t source, int asserted, uint64_t 
  * the index of the last cycle. A line asserted on a cycle before that last
  * cycle counts. Thus an NMI asserted on cycle E is taken at an instruction
  * boundary on cycle t only if t - E >= 2.
- * HWREF: docs/timing_contract.md CPU-14, Altirra HRM 4.8 "Interrupt dispatch
+ * HWREF: Altirra HRM 4.8 "Interrupt dispatch
  * timing" and "DLI timing" (NMI at cycle 8, earliest entry at cycle 10).
  *
  * sally_bus_nmi returns 1 one time for each edge (the CPU latches the edge).
- * HWREF: docs/timing_contract.md CPU-08, Altirra HRM 3.4 "Level-based vs.
+ * HWREF: Altirra HRM 3.4 "Level-based vs.
  * edge-based interrupts".
  */
 int sally_bus_irq(sally_bus *b);

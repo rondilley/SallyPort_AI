@@ -1,26 +1,25 @@
 /*
  * gtia.h - SallyPort GTIA: playfield colors, players and missiles,
  * priority, collisions, GTIA modes 9 to 11, triggers, CONSOL, and the
- * frame buffer (ARCHITECTURE sections 4 and 5, docs/timing_contract.md
- * GTI-01 to GTI-11, docs/frame_contract.md).
+ * frame buffer (ARCHITECTURE sections 4 and 5, Altirra HRM chapter 6).
  *
  * Model. GTIA works one color clock at a time on the line that ANTIC does.
  * ANTIC gives the playfield code of each color clock (sally_antic.pf_out).
  * A register write does not change GTIA at once: it goes in a queue with
- * the color clock where it has its effect (delay table GTI-04). GTIA does
+ * the color clock where it has its effect (HRM 6.10 Table 18). GTIA does
  * the color clocks of a line ("catch-up"):
  *   - at the end of the line (ANTIC line_end),
  *   - before a collision read, up to the current position.
  * A queued change for a color clock that GTIA already did has its effect
  * on the next color clock that GTIA does.
  *
- * Position of a write (open item 7, measured in slice S5). A write on cycle
+ * Position of a write (measured against atari800). A write on cycle
  * C of a line has its effect at position 2 * C + SALLY_GTIA_WRITE_BASE +
  * delay, with SALLY_GTIA_WRITE_BASE = 0. Altirra 4.40 source gives this
  * (gtia.cpp: beam X * 2 + delay). For the oracle test program
  * harness/probe/delay/delay.asm, the core puts the COLBK write on cycle 59,
- * and atari800 shows the change at $77 = 2 * 59 + 1. The HRM anchor (GTI-03:
- * cycle 65 at $81) is 2 color clocks earlier.
+ * and atari800 shows the change at $77 = 2 * 59 + 1. The HRM anchor (HRM
+ * 6.10: cycle 65 at $81) is 2 color clocks earlier.
  *
  * Not in this model:
  *   - the GTIA mode change artifacts (HRM 6.10 "GTIA mode changes"),
@@ -41,7 +40,7 @@
 
 #define SALLY_GTIA_WRITE_BASE 0
 
-/* Frame buffer (docs/frame_contract.md section 3): row r is scan line
+/* Frame buffer (the same layout as the atari800 screen buffer): row r is scan line
  * r + 8, column c is horizontal position $20 + c / 2. Each byte is a GTIA
  * color index (hue in bits 4 to 7, luminance in bits 0 to 3). */
 #define SALLY_FB_W 384u
