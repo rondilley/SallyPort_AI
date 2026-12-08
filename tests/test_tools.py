@@ -2,7 +2,8 @@
 """test_tools.py - unit tests of tools/check_hygiene.py (TC-22),
 tools/check_link_lines.py (OPR-05, OPR-06), the chart parser of
 tools/hrm_dma_charts.py (HRM 4.14 DMA charts), and the compare and source-edit
-functions of tools/altirra_compare.py and tools/altirra_build.py. Each check
+functions of tools/altirra_compare.py and tools/altirra_build.py, and the
+input generator of tools/missed_code_check.py. Each check
 must fail on a bad case and pass on a good case. The bad cases are synthetic bytes, not real images.
 """
 import os
@@ -18,6 +19,7 @@ import check_link_lines  # noqa: E402
 import hrm_dma_charts  # noqa: E402
 import altirra_build  # noqa: E402
 import altirra_compare  # noqa: E402
+import missed_code_check  # noqa: E402
 
 
 def write(root, rel, data):
@@ -255,6 +257,56 @@ class AltirraToolTests(unittest.TestCase):
             self.assertEqual(f.read(), b"a\r\nbar\r\nbaz\r\nb\r\n")
         with self.assertRaises(SystemExit):
             altirra_build.edit(path, "missing\n", "x\n")
+
+
+class MissedCodeCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_generator_matches_port_tool(self):
+        # random_1.rec of a port (write_rec kind 1, seed 1, 18000 frames).
+        ev = missed_code_check.rec_events(1, 18000, 8)
+        self.assertEqual(ev[:4], [(0, 0, 1, 0), (8, 2, 0, 0), (16, 1, 1, 0), (24, 9, 1, 0)])
+        self.assertEqual(ev[-1], (17992, 6, 1, 0))
+        self.assertEqual(len(ev), 2143)
+
+    def test_start_each_2400_frames(self):
+        ev = missed_code_check.rec_events(7, 4800, 24)
+        starts = [fr for fr, _s, _t, co in ev if co == 1]
+        self.assertIn(30, starts)
+        self.assertIn(1800, starts)
+        self.assertIn(4200, starts)
+
+    def test_rec_limit(self):
+        path = os.path.join(self.tmp.name, "r.rec")
+        with self.assertRaises(ValueError):
+            missed_code_check.write_rec(path, 1, 108000, 8)
+        self.assertLessEqual(missed_code_check.write_rec(path, 1, 108000, 24), missed_code_check.REC_MAX)
+
+    def test_classify(self):
+        c = missed_code_check.classify
+        good = "frames 100 all_hash 0123456789abcdef audio_hash fedcba9876543210\n"
+        self.assertTrue(c(0, good, 100)[0])
+        self.assertFalse(c(0, good, 200)[0])
+        self.assertFalse(c(0, "", 100)[0])
+        self.assertFalse(c(3, "missed code at frame 5: $1234\n", 100)[0])
+        self.assertFalse(c(1, "audio log overflow\n", 100)[0])
+
+    def test_bad_game_name_is_refused(self):
+        self.assertEqual(missed_code_check.main(["../x", "--ports", self.tmp.name]), 2)
+
+    @unittest.skipIf(os.name == "nt", "the executable bit is a POSIX test")
+    def test_find_games(self):
+        for name, mode in (("game1", 0o755), ("notes.txt", 0o755), ("data", 0o644)):
+            path = os.path.join(self.tmp.name, name)
+            with open(path, "w") as f:
+                f.write("x")
+            os.chmod(path, mode)
+        os.mkdir(os.path.join(self.tmp.name, "game1.work"))
+        self.assertEqual(list(missed_code_check.find_games(self.tmp.name)), ["game1"])
 
 
 if __name__ == "__main__":

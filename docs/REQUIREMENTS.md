@@ -157,7 +157,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **NFR-03 [MVP]** The executable MUST start to the first game frame in less than 2 seconds on the reference PC. Origin: owner usability.
 - **NFR-04 [Scale]** A port of one title, with the capture runs and the compile, SHOULD be complete in less than 5 minutes on the reference PC. Origin: owner usability.
 - **NFR-05 [MVP]** One executable SHOULD be less than 20 MB. Origin: owner usability.
-- **NFR-06 [MVP]** The Linux executable MUST run on Ubuntu 22.04 LTS and newer x86-64 desktops with X11 or Wayland. It MUST run with only the packages of a usual desktop installation. Origin: research.
+- **NFR-06 [MVP]** The Linux executable MUST run on the current Ubuntu LTS x86-64 desktop with X11 or Wayland. It MUST run with only the packages of a usual desktop installation. Origin: research. Owner decision 15 (2026-12-07) replaced Ubuntu 22.04 with the current LTS.
 - **NFR-07 [MVP]** The Windows executable MUST run on Windows 11 x86-64 with no runtime installs. Origin: owner.
 - **NFR-08 [Scale]** Audio and video MUST stay in sync for a 60-minute session with no drift correction artifacts that the user can hear. Origin: research.
 
@@ -247,7 +247,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **MR-02 [MVP]** Each hardware behavior in the core MUST have a comment of the form `HWREF: <document> <section>`. The comment MUST cite the section of the Altirra Hardware Reference Manual or other document that defines the behavior.
 
   A CI check MUST count core functions with no `HWREF` and report them. Origin: defensive engineering, research.
-- **MR-03 [MVP]** Code MUST compile with no warnings at the selected warning level on zig cc, gcc, clang and MSVC. Origin: OPR-01.
+- **MR-03 [MVP]** Code MUST compile on each compiler that is available on the build computer (zig cc, gcc, clang, MSVC). zig cc is the fallback. Code SHOULD compile with no warnings at the selected warning level. Origin: OPR-01. Owner decision 17 (2026-12-07).
 - **MR-04 [Scale]** A new cartridge bank-switching type MUST cause changes in one module only. Origin: FR-16.
 
 ---
@@ -272,8 +272,8 @@ Each milestone has a gate. The next milestone does not start until the gate pass
 | Version | Window | Contents | Gate |
 |---------|--------|----------|------|
 | v0.1 | Foundation: truth | Development emulator, headless: hardware library (ANTIC, GTIA, POKEY, PIA, bus, memory map) plus the interpreter from the micro-op definition. 800 48K NTSC, AltirraOS 800, 8K/16K cartridges, libatari800 oracle harness, determinism. | TC-02, TC-01 (headless), TC-03 on the 5 standard cartridges on the development emulator, TC-10 measured, TC-32 inspection |
-| v0.2 | Foundation: first native port | Capture (FR-40, FR-46) and translator (FR-41, FR-42, FR-44, AR-03, AR-04) for standard 8K/16K cartridges. Output executable with the hardware library and no interpreter (AR-07, OPR-06). SDL3 window, input, audio, stage 1 (graphics FR-60 to FR-62, audio FR-68, FR-69), register log, port command, Windows and Linux builds | TC-04 at 0 differences. TC-03 of the translated executable on the 5 standard cartridges. TC-14 (no interpreter on an output link line). BC-05, TC-11, TC-15, TC-21, TC-22, TC-30, owner play session on the MVP cartridges |
-| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-05 levels reported for cartridges and XEX. TC-20 for CART and XEX |
+| v0.2 | Foundation: first native port | Capture (FR-40, FR-46) and translator (FR-41, FR-42, FR-44, AR-03, AR-04) for standard 8K/16K cartridges. Output executable with the hardware library and no interpreter (AR-07, OPR-06). SDL3 window, input, audio, stage 1 (graphics FR-60 to FR-62, audio FR-68, FR-69), register log, port command, Windows and Linux builds | TC-04 at 0 differences. TC-03 of the translated executable on the 5 standard cartridges (decision 16). TC-14 (no interpreter on an output link line). TC-22 and TC-30 as local tests. Owner play session on the MVP cartridges (decision 17) |
+| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-05 levels a and b reported for cartridges and XEX (decision 19). TC-20 for CART and XEX |
 | v0.4 | Breadth: self-modifying code | Operand-dynamic translation and code variants (FR-49), guards (FR-43), corpus statistics of run-time code (TC-13), cross-target build (FR-04) | TC-13 statistics for the MVP reference set and the cartridge and XEX classes. TC-03 and TC-04 at 0 differences on the reference titles that TC-13 shows to have run-time code |
 | v0.5 | Breadth | XEGS cartridges, SIO service (SIOV trap), k-file ATR through OS boot, 130XE, PAL | TC-03 and TC-04 on the Scale reference titles of these classes |
 | v0.6 | Breadth | Read-only bootable ATR, serial bus mode for custom loaders | Same, for bootable ATR |

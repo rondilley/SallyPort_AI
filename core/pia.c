@@ -46,6 +46,7 @@ void sally_pia_power_on(sally_pia *p, sally_bus *b)
     p->edge_a = p->edge_b = 0;
     p->cb2_state = CB2_FLOAT;
     update_irq(p, b);
+    sally_pia_portb_to_bus(p, b); /* XL: all inputs, port B lines $FF */
 }
 
 static uint8_t dev_read(void *ctx, sally_bus *b, uint16_t addr)
@@ -171,6 +172,17 @@ static uint8_t write_ctl_b(sally_pia *p, uint8_t value)
 
 /* HWREF: Altirra HRM 2.5 "I/O ports": bit 2 of the control register selects
  * the data register (1) or the DDR (0). */
+/* XL/XE: the port B lines select the memory map. An output bit drives its
+ * line; an input bit reads 1 (the pull-ups on the memory control bits).
+ * HWREF: Altirra HRM 2.6 "ROM control" (pull-ups on bits 0, 1 and 7;
+ * all bits are inputs after reset, so the OS ROM is on and BASIC and the
+ * self-test ROM are off), 2.7 "Window control" (only output bits are in
+ * effect; input bits act as 1). No effect on the 800 map. */
+void sally_pia_portb_to_bus(const sally_pia *p, sally_bus *b)
+{
+    sally_bus_set_portb(b, (uint8_t)((p->orb & p->ddrb) | (uint8_t)~p->ddrb));
+}
+
 void sally_pia_write(sally_pia *p, sally_bus *b, uint16_t addr, uint8_t value)
 {
     switch (addr & 3u) {
@@ -185,6 +197,7 @@ void sally_pia_write(sally_pia *p, sally_bus *b, uint16_t addr, uint8_t value)
             p->orb = value;
         else
             p->ddrb = value;
+        sally_pia_portb_to_bus(p, b);
         break;
     case 2:
         p->pactl = write_ctl_a(p, value);

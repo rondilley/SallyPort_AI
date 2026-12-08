@@ -29,7 +29,7 @@ Definitions used below:
 | BC-02 | The owner plays a ported title and judges that it plays like the original. | The owner plays each reference title for 10 minutes on each OS and records "same as original" or a defect for each title. 18 of 20 "same", 0 defects open in the core. | Scale |
 | BC-03 | The corpus works, not only a demonstration set. | For each compatibility class, the share of unique titles in that class that get to TC-05 level e (standard cartridge 95%, XEX 90%, k-file ATR 80%, XEGS cartridge 80%). Bootable ATR, DOS-file ATR, CAS, BASIC and OS-B get a measured baseline at their milestone and a target for the next release. Each denominator does not include bad-dump titles or titles in classes that are not in scope at this time, and the project counts them independently. Until all classes are in scope, the full-corpus percentage is for information only. | For each milestone, v1.0 for the classes with a percentage target |
 | BC-04 | The enhanced picture is visibly better. | For each reference title, the owner compares stage 1 and stage 2 screenshots side by side with the original-resolution picture and records "better", "same" or "worse". 15 of 20 "better" for stage 2. | vNext |
-| BC-05 | The output is one file. | Each output is one executable file. It runs from all folder locations, with no other file in its folder, on a clean Windows 11 and a clean Ubuntu 22.04 install. | MVP |
+| BC-05 | The output is one file. | Each output is one executable file. It runs from all folder locations, with no other file in its folder, on a clean Windows 11 and a clean current Ubuntu LTS (decision 15). | Removed (decision 17) |
 
 Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQUIREMENTS FR-47) can make the XEX and disk percentages lower than the targets.
 
@@ -45,7 +45,7 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-02 | CPU correct operation | 100% pass of a public per-instruction 6502 test set (ARCHITECTURE names it) in each category: documented opcodes, undocumented opcodes (stable ones exact, unstable ones as the set defines), decimal mode, page-crossing cycles, branch timing, stack wrap, read-modify-write bus cycles. Plus core tests for reset, IRQ and NMI vectors and interrupt latency against the Altirra Hardware Reference Manual. | MVP v0.1 |
 | TC-03 | Oracle frame match, reference set | Each reference title: frame match for each frame of a recorded session of a minimum of 18000 frames (5 minutes), enhancement off, on the two OS targets. From v0.2, the test runs the translated executable. At v0.1, it runs the development emulator, because there is no translator at that time. | MVP for the MVP formats, Scale for all |
 | TC-04 | Co-simulation (mandatory for each port) | Each port: the headless `verify` mode of the translated executable and the development emulator give the same frame and memory hashes. The test uses the capture runs and one more recording. 0 differences. | MVP v0.2 |
-| TC-05 | Corpus status levels | The report gives each unique corpus title the highest level that it gets to, with results for each level and each class (never one combined pass, and no missed-code stop at levels c to f). The levels are **a** parses and is classified, **b** loads and gets to a stable first frame, **c** gets to an interactive condition (the screen changes in reply to input). Next, **d** starts gameplay through the class input script, and **e** agrees with the oracle for 3600 frames of gameplay after level d. Then **f** agrees with the oracle for 18000 frames of a recorded session (reference titles only), and attract-mode frames count only for levels b and c.  | MVP v0.3 for cartridges and XEX, Scale for the other classes |
+| TC-05 | Corpus status levels | At v0.3, the report has levels a and b only (decision 19). The report gives each unique corpus title the highest level that it gets to, with results for each level and each class (never one combined pass, and no missed-code stop at levels c to f). The levels are **a** parses and is classified, **b** loads and gets to a stable first frame, **c** gets to an interactive condition (the screen changes in reply to input). Next, **d** starts gameplay through the class input script, and **e** agrees with the oracle for 3600 frames of gameplay after level d. Then **f** agrees with the oracle for 18000 frames of a recorded session (reference titles only), and attract-mode frames count only for levels b and c.  | MVP v0.3 for cartridges and XEX, Scale for the other classes |
 | TC-06 | Acid800 | Record the result for each release. No release has more failures than the previous release. The target for v1.0 is equal to or better than the atari800 baseline file. | Scale |
 | TC-07 | Enhancement does not change logic | For each reference title, the memory hashes at each frame are the same with stage 1, stage 2 and stage 3 on and off. This applies to the graphics stages and to the audio stages. With audio enhancement off, the audio samples are the same as the reference samples of the audio log. | MVP for stage 1, vNext for stages 2 and 3 |
 | TC-08 | Failure classification | Each corpus title that fails has one failure class: bad image, "needs Atari OS", unsupported format, missed-code stop, oracle error, SallyPort defect, or not classified. "Not classified" is less than 5% of failures. | MVP v0.3 |
@@ -55,10 +55,10 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | ID | Criterion | Threshold | Window |
 |----|-----------|-----------|--------|
 | TC-10 | Development emulator speed | Development emulator (interpreter), headless, no rendering: a minimum of 20 times the original speed on the reference PC for the MVP reference set (median). The project measures it at v0.1. Capture runs and co-simulation use this speed, so it has an effect on port time (TC-17). | MVP v0.1 |
-| TC-11 | Executable load | Full speed with stage 1 on, less than 25% of one core (NFR-01), 0 dropped frames in a 10-minute session at 60 Hz display. | MVP |
+| TC-11 | Executable load | Full speed with stage 1 on, less than 25% of one core (NFR-01), 0 dropped frames in a 10-minute session at 60 Hz display. | Removed (decision 17) |
 | TC-12 | Capture coverage | For each MVP reference title, the owner makes a 10-minute test recording with `sallyport play --no-capture` (REQUIREMENTS FR-45). The capture database does not get this recording. The executable runs it with no missed-code stop (FR-47). The report gives the count of `--resume-capture` rounds (FR-48) that were necessary for each title before it got to this result.  | MVP v0.3 |
 | TC-13 | Run-time code statistics | From the capture data (FR-40), for each title: the share of executed blocks that were in RAM, and the share that the program wrote after load (self-modifying or loaded code). Measured and reported for each class. No pass threshold. It answers research open question 1 and gives data to the self-modifying code work (FR-43, FR-49). | Scale v0.4 |
-| TC-15 | Input latency | Measured with a frame-stamped input test title: key event to first frame with the change. Less than or equal to the original hardware value plus 2 display frames (NFR-02). | MVP |
+| TC-15 | Input latency | Measured with a frame-stamped input test title: key event to first frame with the change. Less than or equal to the original hardware value plus 2 display frames (NFR-02). | Removed (decision 17) |
 | TC-16 | Audio | 0 audio buffer underruns in a 60-minute session. A/V drift less than 20 ms in 60 minutes. | Scale |
 | TC-17 | Port time | Less than 5 minutes for each reference title on the reference PC (NFR-04). | Scale |
 
@@ -67,15 +67,15 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | ID | Criterion | Threshold | Window |
 |----|-----------|-----------|--------|
 | TC-20 | Parser robustness | Each parser runs a fuzz test for 1 hour with 0 crashes and 0 sanitizer reports. The corpus has 58 bad XEX files and 15 ATR files with a bad or incorrect header. Each of these files gives a clean error or a correct redirection (an .atr file that holds a XEX loads as XEX). | MVP for CART and XEX, Scale for all |
-| TC-21 | No network | A run of the tool and of one executable with network monitoring shows 0 network connections. | MVP |
-| TC-22 | Key and ROM hygiene | `git ls-files` shows 0 `*.key.txt`, 0 game images and 0 Atari ROMs at each commit (CI check). | MVP |
-| TC-14 | No interpreter in outputs | The CI link-line check shows 0 interpreter objects (`cpu_interp`) on each output link line (REQUIREMENTS AR-07, OPR-06). A test link that adds the interpreter to an output must give a CI failure. | MVP v0.2 |
+| TC-21 | No network | A run of the tool and of one executable with network monitoring shows 0 network connections. | Removed (decision 17) |
+| TC-22 | Key and ROM hygiene | `git ls-files` shows 0 `*.key.txt`, 0 game images and 0 Atari ROMs (local test `hygiene`, decision 17). | MVP |
+| TC-14 | No interpreter in outputs | The link-line check (local test `link_lines`, and each port) shows 0 interpreter objects (`cpu_interp`) on each output link line (REQUIREMENTS AR-07, OPR-06). A test link that adds the interpreter to an output must give a test failure. | MVP v0.2 |
 
 ### 2.4 Maintainability and observability
 
 | ID | Criterion | Threshold | Window |
 |----|-----------|-----------|--------|
-| TC-30 | Warnings | 0 compiler warnings on zig cc, gcc, clang and MSVC at the selected level. | MVP |
+| TC-30 | Warnings | A build with each compiler that is available (zig cc, gcc, clang, MSVC). zig cc is the fallback. The gate fails only if no compiler is available. 0 warnings is the target, and a warning does not block (decision 17). | MVP |
 | TC-31 | Mismatch data | Each oracle mismatch writes the two frames, a difference image and the two machine states (OR-03). A test that forces a mismatch does a check of this. | MVP |
 | TC-32 | Single instruction source | The interpreter and the translator build from one micro-op definition (MR-01). An inspection does a check of this at v0.1. From v0.2, TC-04 also does a check of it at each port. | MVP v0.1 |
 
@@ -89,21 +89,21 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | BC-02 | Manual play session | Owner record | 18/20 same | Each release |
 | BC-03, TC-05, TC-08 | `sallyport batch` on the corpus | The owner's corpus (local) | 80%, classes | Monthly and each release |
 | BC-04 | Manual screenshot compare | Owner record | 15/20 better | Each vNext release |
-| BC-05 | Clean-VM run (VM is acceptable for this check) | Built outputs | Runs alone | Each release |
-| TC-01 | `tests/determinism` | Homebrew titles (CI), reference set (local) | Identical hashes | Each commit (CI), each release |
+| BC-05 | Removed (decision 17) | - | - | - |
+| TC-01 | `tests/determinism`, and the port reports | Reference set (local) | Identical hashes | Each release (decision 18) |
 | TC-02 | `tests/cpu_single_step` | Public per-instruction 6502 test set | 100% | Each commit |
 | TC-03 | `tests/oracle_match` with libatari800 | Input recordings in `tests/recordings/` | 0 mismatched frames | Each commit (homebrew), each release (reference set) |
 | TC-04 | `tests/cosim` (also in the port command) | Capture runs and one recording | 0 differences | Each port, from v0.2 |
 | TC-06 | `tests/acid800` | Acid800 ATR (MIT) | No regression | Each release |
 | TC-07 | `tests/enhance_invariance` | Reference set recordings | Identical memory hashes | Each release |
-| TC-10, TC-11, TC-15 to TC-17 | `tests/perf` | Reference set, reference PC | As in 2.2 | Each release |
+| TC-10, TC-16, TC-17 (TC-11 and TC-15 removed, decision 17) | `tests/perf` | Reference set, reference PC | As in 2.2 | Each release |
 | TC-12 | `tests/capture_coverage` | Test recordings (`--no-capture`) of the MVP reference set (local) | 0 missed-code stops, rounds reported | Each release, from v0.3 |
 | TC-13 | Capture statistics in `sallyport batch` | Capture databases of the corpus (local) | Reported, no threshold | Each release, from v0.4 |
-| TC-14 | CI link-line check | Output link lines | 0 interpreter objects | Each commit, from v0.2 |
+| TC-14 | Local test `link_lines` and each port | Output link lines | 0 interpreter objects | Each test run and each port, from v0.2 |
 | TC-20 | `tests/fuzz` | Generated inputs, corpus bad files | 0 crashes | Nightly (CI) |
-| TC-21 | Network monitor run | Tool and one output | 0 connections | Each release |
-| TC-22 | CI hygiene task | Repository | 0 files | Each commit |
-| TC-30 | CI build task | Source tree | 0 warnings | Each commit |
+| TC-21 | Removed (decision 17) | - | - | - |
+| TC-22 | Local test `hygiene` | Repository | 0 files | Each test run |
+| TC-30 | Build with each available compiler | Source tree | One compiler or more builds. 0 warnings is the target | Each test run |
 | TC-31 | `tests/forced_mismatch` | Homebrew title with a changed frame | Files written | Each commit |
 
 ---

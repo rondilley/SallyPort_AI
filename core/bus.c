@@ -20,6 +20,11 @@ void sally_bus_init(sally_bus *b)
     b->cycle = 0;
     b->data = 0;
     b->trace_len = 0;
+    b->xl = 0;
+    b->portb = 0xFF;
+    b->xl_reset_held = 0;
+    b->xl_os = b->xl_basic = b->xl_cart = NULL;
+    b->xl_cart_len = 0;
     b->irq_src = 0;
     b->irq_on = SALLY_NEVER;
     b->irq_off = SALLY_NEVER;
@@ -60,6 +65,58 @@ static void map_kind(sally_bus *b, unsigned first_page, unsigned pages, uint8_t 
  * for a 16K cartridge), 2.3 "Floating data bus" ($C000-$CFFF has no device
  * on the 400/800), 2.6 "Writes to ROM" (the MMU ignores writes to ROM).
  */
+/* HWREF: Altirra HRM 2.6 "Bank switching": "ROM control" (bits 0, 1 and
+ * 7 of port B, the self-test ROM only with the OS ROM), "BASIC ROM overlap"
+ * (cartridge before BASIC before RAM), "Writes to ROM" (a write to a ROM
+ * address does not change the RAM: the bus ignores writes to ROM pages);
+ * 14 PORTB register (the address ranges). */
+void sally_bus_set_portb(sally_bus *b, uint8_t portb)
+{
+    int os_on = (portb & 0x01u) != 0;
+    if (!b->xl)
+        return;
+    b->portb = portb;
+    if (os_on && !(portb & 0x80u))
+        map_rom(b, 0x50, b->xl_os + 0x1000, 0x08);
+    else
+        map_kind(b, 0x50, 0x08, SALLY_PAGE_RAM);
+    map_kind(b, 0x80, 0x40, SALLY_PAGE_RAM);
+    if (b->xl_cart_len == 16384u)
+        map_rom(b, 0x80, b->xl_cart, 0x40);
+    else if (b->xl_cart_len == 8192u)
+        map_rom(b, 0xA0, b->xl_cart, 0x20);
+    else if (b->xl_basic != NULL && !(portb & 0x02u))
+        map_rom(b, 0xA0, b->xl_basic, 0x20);
+    if (os_on) {
+        map_rom(b, 0xC0, b->xl_os, 0x10);
+        map_rom(b, 0xD8, b->xl_os + 0x1800, 0x28);
+    } else {
+        map_kind(b, 0xC0, 0x10, SALLY_PAGE_RAM);
+        map_kind(b, 0xD8, 0x28, SALLY_PAGE_RAM);
+    }
+}
+
+int sally_bus_map_xl(sally_bus *b, const uint8_t *os, size_t os_len, const uint8_t *basic, size_t basic_len,
+                     const uint8_t *cart, size_t cart_len)
+{
+    if (os == NULL || os_len != SALLY_OS_XL_LEN)
+        return -1;
+    if (basic != NULL && basic_len != SALLY_BASIC_LEN)
+        return -1;
+    if ((cart_len != 0 && cart_len != 8192u && cart_len != 16384u) || (cart_len != 0 && cart == NULL))
+        return -1;
+    b->xl = 1;
+    b->xl_os = os;
+    b->xl_basic = basic;
+    b->xl_cart = cart_len ? cart : NULL;
+    b->xl_cart_len = cart_len;
+    b->xl_reset_held = 0;
+    map_kind(b, 0x00, 0xD0, SALLY_PAGE_RAM);
+    map_kind(b, 0xD0, 0x08, SALLY_PAGE_IO); /* hardware registers */
+    sally_bus_set_portb(b, 0xFF);
+    return 0;
+}
+
 int sally_bus_map_800(sally_bus *b, const uint8_t *os_rom, size_t os_len, const uint8_t *cart, size_t cart_len)
 {
     if (os_rom == NULL || os_len != SALLY_OS_800_LEN)
@@ -207,6 +264,16 @@ void sally_bus_set_clock(sally_bus *b, sally_bus_clock_fn fn, void *ctx)
 {
     b->clock = fn;
     b->clock_ctx = ctx;
+}
+
+uint8_t sally_bus_peek(const sally_bus *b, uint16_t addr)
+{
+    unsigned p = addr >> 8;
+    if (b->page_kind[p] == SALLY_PAGE_RAM)
+        return b->ram[addr];
+    if (b->page_kind[p] == SALLY_PAGE_ROM && b->page_rom[p] != NULL)
+        return b->page_rom[p][addr & 0xFFu];
+    return 0xFFu;
 }
 
 uint8_t sally_bus_dma_read(sally_bus *b, uint16_t addr)

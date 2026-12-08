@@ -8,17 +8,28 @@
  * Links libatari800 (GPL-2.0-or-later). This file lives in harness/, which
  * never links into a SallyPort output (AR-06, OPR-05).
  *
- * Usage: sp_oracle --os FILE --cart FILE --frames N [--rec FILE]
+ * Usage: sp_oracle --os FILE (--cart FILE | --xex FILE) --frames N [--rec FILE]
  *                  [--seed N] [--ram 0|1] [--dump DIR] [--strict]
  *                  [--quiet] [--verbose] [--trace]
  *
  * Exit code: 0 if all frames and RAM agree, 3 if not, 1 or 2 on an error.
  *
- * Oracle compatibility (default on, --strict turns it off), for two known
+ * Oracle compatibility (default on, --strict turns it off), for known
  * differences between atari800 and the hardware:
  *   PENV: at power-on it is $00 in atari800 (HRM and Altirra: $FF).
  *   RANDOM: the core CPU gets the RANDOM values of atari800 (refer to rq
  *        below). atari800 RANDOM is not cycle-exact.
+ *   COLDST: the atari800 cold start writes 1 to $0244.
+ *   CONSOL (--xl): OPTION held for the first OS reads (consol_override).
+ *
+ * --xex (v0.3 P7): both sides boot with no cartridge and no disk, and load
+ * the XEX with the loader trap of the ports (runtime/sp_xex.c) at the same
+ * instruction boundary: the core with sp_xex_step, atari800 with an ESC
+ * instruction (src/esc.c) at DSKINV ($E453), also for the INIT return
+ * (o_trap). The ESC handler restores the ROM bytes when it runs and takes
+ * back the 2 cycles of the ESC opcode, so that the trap has no cycles, as
+ * in the core. Known difference: the 2 bytes of the INIT return address on
+ * the stack (RAM only).
  *
  * RANDOM start point: atari800 sets its RANDOM counter from the host
  * clock. The harness sets it to the seed (default 0), so that each run
@@ -58,7 +69,20 @@ extern unsigned int ANTIC_screenline_cpu_clock;
 static sally_machine m;
 static sp_rec rec;
 static sally_cart cart;
-static uint8_t os[SALLY_OS_800_LEN];
+static sp_xex_img xi;
+static int use_xex;
+
+/* atari800 7.2.1 src/esc.h, src/memory.h and src/cpu.h (not in
+ * libatari800.h): the ESC trap and the memory write path. */
+typedef void (*sp_esc_fn)(void);
+void ESC_Add(UWORD address, UBYTE esc_code, sp_esc_fn function);
+void ESC_Remove(UBYTE esc_code);
+void MEMORY_HwPutByte(UWORD addr, UBYTE byte);
+extern UBYTE MEMORY_mem[65536 + 2];
+extern UBYTE MEMORY_attrib[65536];
+extern UBYTE CPU_regS;
+static uint8_t os[SALLY_OS_XL_LEN];
+static int xl; /* --xl: the XL/XE 64K model, AltirraOS XL, no BASIC (FR-25b) */
 
 #define SP_RQ 65536u
 static uint8_t rq[SP_RQ];
@@ -114,15 +138,157 @@ static void rnd_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
     core_pokey.write(core_pokey.ctx, b, addr, value);
 }
 
+/* atari800 7.2.1 on the XL with built-in BASIC and -nobasic holds OPTION
+ * for the first 2 CONSOL reads from the OS after a cold start, and stops
+ * at the first CONSOL read from a PC below $C000 (src/gtia.c GTIA_GetByte,
+ * GTIA_consol_override; src/atari.c Atari800_Coldstart). The core gives the
+ * same CONSOL values in --xl compatibility mode. */
+static sally_io_dev core_gtia;
+static int consol_override;
+
+static uint8_t gtia_read(void *ctx, sally_bus *b, uint16_t addr)
+{
+    uint8_t v = core_gtia.read(core_gtia.ctx, b, addr);
+    (void)ctx;
+    if ((addr & 0x1Fu) == 0x1Fu && consol_override > 0 && !is_store(m.cpu.op)) {
+        if (m.cpu.pc < 0xC000u) {
+            consol_override = 0;
+        } else {
+            consol_override--;
+            v &= (uint8_t)~0x04u; /* OPTION held */
+        }
+    }
+    return v;
+}
+
+static void gtia_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
+{
+    (void)ctx;
+    core_gtia.write(core_gtia.ctx, b, addr, value);
+}
+
 static int compat = 1;
 static long seed_used;
 static uint8_t ofb_prev[384 * 240];
 static uint8_t oram_prev[65536];
 
+/* ---- The XEX loader trap in atari800 (--xex) ---- */
+/* One ESC instruction at DSKINV ($E453) for the boot and for each INIT
+ * return. The INIT return address that atari800 pushes is $E452 (the core
+ * pushes $DFFF and traps at $E000, in the OS character set, where an ESC
+ * would change the pixels of character 0). The RTS of the INIT code gets
+ * the S value from before the push; a DSKINV call from INIT code has a
+ * lower S, and then the handler runs the OS routine and sets the ESC again
+ * at the next frame. Difference to the core: 2 stack bytes in page 1. */
+#define O_ESC_TRAP 0xA0u
+static int o_state; /* SP_XEX_* of sp_xex.h */
+static unsigned o_next;
+static int o_run_set, o_esc_on, o_reinstall;
+static uint8_t o_init_s;
+static uint8_t o_save[2];
+
+static void o_put(uint16_t a, uint8_t v)
+{
+    if (MEMORY_attrib[a] == 0) /* MEMORY_RAM */
+        MEMORY_mem[a] = v;
+    else if (MEMORY_attrib[a] == 2) /* MEMORY_HARDWARE */
+        MEMORY_HwPutByte(a, v);
+}
+
+static uint16_t o_word(uint16_t a)
+{
+    return (uint16_t)(MEMORY_mem[a] | (MEMORY_mem[(uint16_t)(a + 1u)] << 8));
+}
+
+static void o_push(uint8_t v)
+{
+    o_put((uint16_t)(0x100u | CPU_regS), v);
+    CPU_regS = (UBYTE)(CPU_regS - 1u);
+}
+
+static void o_trap(void);
+
+static void o_esc_set(void)
+{
+    if (o_esc_on)
+        return;
+    o_save[0] = MEMORY_mem[SP_XEX_TRAP_BOOT];
+    o_save[1] = MEMORY_mem[SP_XEX_TRAP_BOOT + 1u];
+    ESC_Add(SP_XEX_TRAP_BOOT, O_ESC_TRAP, o_trap);
+    o_esc_on = 1;
+}
+
+static void o_esc_clear(void)
+{
+    if (!o_esc_on)
+        return;
+    ESC_Remove(O_ESC_TRAP);
+    MEMORY_mem[SP_XEX_TRAP_BOOT] = o_save[0];
+    MEMORY_mem[SP_XEX_TRAP_BOOT + 1u] = o_save[1];
+    o_esc_on = 0;
+}
+
+static int o_covers(const sp_xex_seg *s, unsigned a)
+{
+    return a >= s->start && a <= s->end;
+}
+
+/* The same steps as sp_xex_trap (runtime/sp_xex.c). CPU_regPC is the
+ * address after the 2 ESC bytes. */
+static void o_trap(void)
+{
+    ANTIC_xpos -= 2; /* the ESC opcode takes 2 cycles in atari800; the trap takes none */
+    if (o_state == SP_XEX_INIT && CPU_regS != o_init_s) {
+        /* A DSKINV call from INIT code: run the OS routine. */
+        o_esc_clear();
+        CPU_regPC = SP_XEX_TRAP_BOOT;
+        o_reinstall = 1;
+        return;
+    }
+    if (o_state == SP_XEX_BOOT) {
+        unsigned a;
+        uint16_t rts = 0;
+        o_esc_clear();
+        for (a = 0xD800u; a < 0x10000u; a++)
+            if (MEMORY_attrib[a] == 1 && MEMORY_mem[a] == 0x60u) { /* MEMORY_ROM */
+                rts = (uint16_t)a;
+                break;
+            }
+        o_put(0x09, 0x01);
+        o_put(0x244, 0x00);
+        o_put(0x0C, (uint8_t)(rts & 0xFFu));
+        o_put(0x0D, (uint8_t)(rts >> 8));
+    }
+    o_esc_clear();
+    while (o_next < xi.nseg) {
+        const sp_xex_seg *s = &xi.seg[o_next++];
+        unsigned a;
+        for (a = s->start; a <= s->end; a++)
+            o_put((uint16_t)a, xi.data[s->offset + (a - s->start)]);
+        if (o_covers(s, 0x2E0u) || o_covers(s, 0x2E1u))
+            o_run_set = 1;
+        if (o_covers(s, 0x2E2u) || o_covers(s, 0x2E3u)) {
+            o_init_s = CPU_regS;
+            o_push((uint8_t)((SP_XEX_TRAP_BOOT - 1u) >> 8));
+            o_push((uint8_t)((SP_XEX_TRAP_BOOT - 1u) & 0xFFu));
+            o_state = SP_XEX_INIT;
+            o_esc_set();
+            CPU_regPC = o_word(0x2E2u);
+            return;
+        }
+    }
+    o_state = SP_XEX_DONE;
+    CPU_regPC = o_run_set ? o_word(0x2E0u) : xi.seg[0].start;
+}
+
 static void oracle_frame(unsigned long f, const char *rec_path)
 {
     sally_input in;
     input_template_t oin;
+    if (o_reinstall && o_state == SP_XEX_INIT) {
+        o_reinstall = 0;
+        o_esc_set();
+    }
     sp_rec_input(rec_path ? &rec : NULL, (uint32_t)f, &in);
     libatari800_clear_input_array(&oin);
     oin.joy0 = in.stick[0];
@@ -135,8 +301,13 @@ static void oracle_frame(unsigned long f, const char *rec_path)
 
 static int core_boot(void)
 {
-    if (sally_machine_power_on(&m, os, sizeof os, cart.data, cart.len, 0, sp_cpu_reset) != 0)
+    if (xl) {
+        if (sally_machine_power_on_xl(&m, os, SALLY_OS_XL_LEN, NULL, 0, cart.data, cart.len, 0, sp_cpu_reset) != 0)
+            return -1;
+    } else if (sally_machine_power_on(&m, os, SALLY_OS_800_LEN, cart.data, cart.len, 0, sp_cpu_reset) != 0) {
         return -1;
+    }
+    sp_xex_start(&sp_xex_state, xi.data, xi.seg, use_xex ? xi.nseg : 0u);
     if (compat) {
         sally_io_dev d;
         m.antic.penv = 0x00; /* atari800 power-on PENV */
@@ -146,6 +317,15 @@ static int core_boot(void)
         d.ctx = NULL;
         if (sally_bus_attach(&m.bus, 0xD2u, d) != 0) /* atari800 RANDOM values */
             return -1;
+        m.bus.ram[0x0244] = 1; /* atari800 cold start sets COLDST (src/atari.c) */
+        if (xl) {
+            core_gtia = m.bus.io[0xD0u - SALLY_IO_FIRST_PAGE];
+            d.read = gtia_read;
+            d.write = gtia_write;
+            consol_override = 2;
+            if (sally_bus_attach(&m.bus, 0xD0u, d) != 0)
+                return -1;
+        }
     }
     return 0;
 }
@@ -194,6 +374,12 @@ int main(int argc, char **argv)
             cmp_ram = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
             dump_dir = argv[++i];
+        else if (!strcmp(argv[i], "--xl"))
+            xl = 1;
+        else if (!strcmp(argv[i], "--xex") && i + 1 < argc) {
+            cart_path = argv[++i];
+            use_xex = 1;
+        }
         else if (!strcmp(argv[i], "--quiet"))
             quiet = 1;
         else if (!strcmp(argv[i], "--trace"))
@@ -203,14 +389,24 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--strict"))
             compat = 0;
         else {
-            fprintf(stderr, "usage: sp_oracle --os FILE --cart FILE --frames N [--rec FILE] [--seed N] "
-                            "[--ram 0|1] [--dump DIR] [--quiet]\n");
+            fprintf(stderr, "usage: sp_oracle --os FILE (--cart FILE | --xex FILE) --frames N [--rec FILE] [--seed N] "
+                            "[--ram 0|1] [--dump DIR] [--xl] [--quiet]\n");
             return 2;
         }
     }
     if (os_path == NULL || cart_path == NULL || frames == 0)
         return 2;
-    if (sp_load_os(os_path, os) || sp_load_cart(cart_path, &cart))
+    if (xl) {
+        size_t n = 0;
+        if (sally_media_read_file(os_path, os, SALLY_OS_XL_LEN, SALLY_OS_XL_LEN, &n) != SALLY_MEDIA_OK ||
+            n != SALLY_OS_XL_LEN) {
+            fprintf(stderr, "cannot read the XL OS image (16384 bytes): %s\n", os_path);
+            return 1;
+        }
+    } else if (sp_load_os(os_path, os)) {
+        return 1;
+    }
+    if (use_xex ? sp_load_xex(cart_path, &xi) : sp_load_cart(cart_path, &cart))
         return 1;
     if (rec_path != NULL && sp_rec_load(rec_path, &rec))
         return 1;
@@ -224,20 +420,31 @@ int main(int argc, char **argv)
 
     snprintf(type_arg, sizeof type_arg, "%u", cart.type);
     {
-        char *args[] = {SP_ORACLE_ARGS, "-atari", "-ntsc", "-nobasic", "-nopatchall",
+        char *args[] = {SP_ORACLE_ARGS, xl ? "-xl" : "-atari", "-ntsc", "-nobasic", "-nopatchall",
                         "-cart-type", type_arg, "-cart", (char *)cart_path, NULL};
-        int nargs = SP_ORACLE_NARGS + 8;
+        int nargs = SP_ORACLE_NARGS + (use_xex ? 4 : 8);
+        if (use_xex)
+            args[SP_ORACLE_NARGS + 4] = NULL; /* no cartridge, no disk */
         if (!libatari800_init(nargs, args)) {
             fprintf(stderr, "libatari800_init failed: %s\n", libatari800_error_message());
             return 1;
         }
     }
+    if (use_xex) {
+        o_state = SP_XEX_BOOT;
+        o_esc_set();
+    }
     POKEY_SetRandomCounter((ULONG)seed_used);
     if (core_boot() != 0)
         return 1;
     if (!quiet)
-        printf("cart type %u, %u bytes, RAM compare $0000-$%04X, seed %ld\n", cart.type, (unsigned)cart.len,
-               top - 1u, seed);
+    {
+        if (use_xex)
+            printf("XEX, %u segments, RAM compare $0000-$%04X, seed %ld\n", xi.nseg, top - 1u, seed);
+        else
+            printf("cart type %u, %u bytes, RAM compare $0000-$%04X, seed %ld\n", cart.type, (unsigned)cart.len,
+                   top - 1u, seed);
+    }
 
     /* atari800 runs one frame before the core, so its RANDOM values are
      * recorded before the core reads them. */
@@ -256,7 +463,7 @@ int main(int argc, char **argv)
 
         sp_rec_input(rec_path ? &rec : NULL, (uint32_t)f, &in);
         sally_machine_set_input(&m, &in);
-        sally_machine_run_frame(&m, sp_cpu_step);
+        sally_machine_run_frame(&m, sp_xex_step);
         if (trace)
             printf("frame %lu core   pc %04X a %02X x %02X y %02X line %u x %u cycles %llu\n", f, m.cpu.pc, m.cpu.a,
                    m.cpu.x, m.cpu.y, m.antic.y, m.antic.x, (unsigned long long)m.bus.cycle);

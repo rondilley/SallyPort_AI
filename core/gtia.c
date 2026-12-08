@@ -147,6 +147,9 @@ static void queue_add(sally_gtia *g, int64_t pos, uint8_t kind, uint8_t value, u
 {
     uint32_t n, j;
     sally_gtia_event e;
+    /* Clear the padding bytes too: a machine snapshot (state.c) copies the
+     * queue, and the same run must give the same snapshot bytes. */
+    memset(&e, 0, sizeof e);
     e.pos = pos;
     e.kind = kind;
     e.value = value;

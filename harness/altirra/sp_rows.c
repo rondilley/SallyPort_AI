@@ -4,8 +4,16 @@
  * hashes for each frame over the TC-03 window (frame buffer columns
  * 24-359), in the same layout as the Altirra .sp_run command.
  *
- * Usage: sp_rows --os FILE --cart FILE --rec FILE --frames N --out FILE
- *                [--rnd-feed FILE]
+ * Usage: sp_rows --os FILE (--cart FILE | --xex FILE) --rec FILE --frames N
+ *                --out FILE [--rnd-feed FILE] [--xl]
+ *        sp_rows --xex FILE --seg-out FILE
+ *
+ * --xex: a XEX title, loaded by the loader trap of the ports
+ * (runtime/sp_xex.c). --seg-out writes the segment table for the Altirra
+ * hook (SP_XEX) and stops.
+ *
+ * --xl: the XL/XE 64K model (FR-25b) with a 16K XL OS image and no BASIC,
+ * as Altirra /hardware:800xl /memsize:64K /nobasic.
  *
  * --rnd-feed: a RANDOM log from the Altirra oracle (lines "R <tick> <hex>").
  * Each RANDOM read of the core returns the next value from the log, so that
@@ -28,7 +36,9 @@
 static sally_machine m;
 static sp_rec rec;
 static sally_cart cart;
-static uint8_t os[SALLY_OS_800_LEN];
+static sp_xex_img xi;
+static uint8_t os[SALLY_OS_XL_LEN];
+static int xl;
 static sally_io_dev core_pokey;
 
 static uint8_t *feed;
@@ -90,9 +100,10 @@ static int load_feed(const char *path)
 int main(int argc, char **argv)
 {
     const char *os_path = NULL, *cart_path = NULL, *rec_path = NULL, *out_path = NULL, *feed_path = NULL;
+    const char *xex_path = NULL, *seg_out = NULL;
     unsigned long frames = 0, f;
     FILE *o;
-    int i;
+    int i, hold_option;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--os") && i + 1 < argc)
@@ -107,18 +118,43 @@ int main(int argc, char **argv)
             out_path = argv[++i];
         else if (!strcmp(argv[i], "--rnd-feed") && i + 1 < argc)
             feed_path = argv[++i];
+        else if (!strcmp(argv[i], "--xl"))
+            xl = 1;
+        else if (!strcmp(argv[i], "--xex") && i + 1 < argc)
+            xex_path = argv[++i];
+        else if (!strcmp(argv[i], "--seg-out") && i + 1 < argc)
+            seg_out = argv[++i];
         else {
             fprintf(stderr, "sp_rows: unknown argument %s\n", argv[i]);
             return 2;
         }
     }
-    if (!os_path || !cart_path || !rec_path || !out_path || frames == 0) {
-        fprintf(stderr, "usage: sp_rows --os FILE --cart FILE --rec FILE --frames N --out FILE [--rnd-feed FILE]\n");
+    if (xex_path && seg_out) {
+        if (sp_load_xex(xex_path, &xi) || sp_write_xex_table(&xi, seg_out)) {
+            fprintf(stderr, "sp_rows: cannot write the segment table %s\n", seg_out);
+            return 1;
+        }
+        return 0;
+    }
+    if (!os_path || (!cart_path == !xex_path) || !rec_path || !out_path || frames == 0) {
+        fprintf(stderr, "usage: sp_rows --os FILE (--cart FILE | --xex FILE) --rec FILE --frames N --out FILE [--rnd-feed FILE] [--xl]\n"
+                        "       sp_rows --xex FILE --seg-out FILE\n");
         return 2;
     }
-    if (sp_load_os(os_path, os) || sp_load_cart(cart_path, &cart) || sp_rec_load(rec_path, &rec))
+    if (xl) {
+        size_t n = 0;
+        if (sally_media_read_file(os_path, os, SALLY_OS_XL_LEN, SALLY_OS_XL_LEN, &n) != SALLY_MEDIA_OK ||
+            n != SALLY_OS_XL_LEN) {
+            fprintf(stderr, "sp_rows: cannot read the XL OS image (16384 bytes): %s\n", os_path);
+            return 1;
+        }
+    } else if (sp_load_os(os_path, os)) {
         return 1;
-    if (sally_machine_power_on(&m, os, sizeof os, cart.data, cart.len, 0, sp_cpu_reset) != 0) {
+    }
+    if ((cart_path ? sp_load_cart(cart_path, &cart) : sp_load_xex(xex_path, &xi)) || sp_rec_load(rec_path, &rec))
+        return 1;
+    if ((xl ? sally_machine_power_on_xl(&m, os, SALLY_OS_XL_LEN, NULL, 0, cart.data, cart.len, 0, sp_cpu_reset)
+            : sally_machine_power_on(&m, os, SALLY_OS_800_LEN, cart.data, cart.len, 0, sp_cpu_reset)) != 0) {
         fprintf(stderr, "sp_rows: power-on failed\n");
         return 1;
     }
@@ -138,13 +174,24 @@ int main(int argc, char **argv)
         fprintf(stderr, "sp_rows: cannot write %s\n", out_path);
         return 1;
     }
+    /* Altirra 4.40 with internal BASIC disabled holds OPTION from power-on
+     * to the end of the first frame with playfield DMA on, except with a
+     * diagnostic cartridge ($BFFD bit 7) (src/Altirra/source/simulator.cpp,
+     * SetupAutoHeldButtons and the frame-end code). The core gets the same
+     * CONSOL input in --xl mode. */
+    hold_option = xl && (cart.len == 0 || cart.data[cart.len - 3] < 0x80u);
+    sp_xex_start(&sp_xex_state, xi.data, xi.seg, xex_path ? xi.nseg : 0u);
     fprintf(o, "SPCORE1 %lu\n", frames);
     for (f = 0; f < frames; f++) {
         sally_input in;
         unsigned r, c;
         sp_rec_input(&rec, (uint32_t)f, &in);
         sally_machine_set_input(&m, &in);
-        sally_machine_run_frame(&m, sp_cpu_step);
+        if (hold_option)
+            sally_gtia_set_console(&m.gtia, 2, 1);
+        sally_machine_run_frame(&m, sp_xex_step);
+        if (hold_option && (m.antic.dmactl & 0x03u))
+            hold_option = 0;
         for (r = 0; r < SALLY_FB_H; r++) {
             uint32_t h = 0x811C9DC5u;
             uint8_t le[4];

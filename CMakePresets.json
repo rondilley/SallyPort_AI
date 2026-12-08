@@ -58,6 +58,12 @@
       "inherits": "base",
       "toolchainFile": "${sourceDir}/cmake/zig-toolchain.cmake",
       "cacheVariables": { "ZIG_TARGET": "x86_64-linux-gnu.2.28" }
+    },
+    {
+      "name": "zig-linux-release",
+      "displayName": "zig cc, target Linux x86-64 (glibc 2.28), optimized (Release), for ports and speed measurements",
+      "inherits": "zig-linux",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     }
   ],
   "buildPresets": [
@@ -68,7 +74,8 @@
     { "name": "zig-windows-release", "configurePreset": "zig-windows-release" },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci" },
     { "name": "msvc", "configurePreset": "msvc" },
-    { "name": "zig-linux", "configurePreset": "zig-linux" }
+    { "name": "zig-linux", "configurePreset": "zig-linux" },
+    { "name": "zig-linux-release", "configurePreset": "zig-linux-release" }
   ],
   "testPresets": [
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true } },
@@ -78,6 +85,7 @@
     { "name": "zig-windows-release", "configurePreset": "zig-windows-release", "output": { "outputOnFailure": true } },
     { "name": "zig-windows-ci", "configurePreset": "zig-windows-ci", "output": { "outputOnFailure": true } },
     { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
-    { "name": "zig-linux", "configurePreset": "zig-linux", "output": { "outputOnFailure": true } }
+    { "name": "zig-linux", "configurePreset": "zig-linux", "output": { "outputOnFailure": true } },
+    { "name": "zig-linux-release", "configurePreset": "zig-linux-release", "output": { "outputOnFailure": true } }
   ]
 }

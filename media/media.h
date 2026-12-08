@@ -34,7 +34,8 @@ typedef enum sally_media_err {
     SALLY_MEDIA_EREAD,     /* read error, or the file changed during the read */
     SALLY_MEDIA_EARG,      /* incorrect argument */
     SALLY_MEDIA_EXEX,      /* XEX: bad header, a segment end before its start, or a cut segment */
-    SALLY_MEDIA_ESEGS      /* XEX: more segments than SALLY_XEX_MAX_SEGS */
+    SALLY_MEDIA_ESEGS,     /* XEX: more segments than SALLY_XEX_MAX_SEGS */
+    SALLY_MEDIA_EREPORT    /* missed-code report: bad magic, version, length, field or check value */
 } sally_media_err;
 
 /* Image formats, detected from the content (FR-02). */

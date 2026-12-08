@@ -119,9 +119,9 @@ python -I tools/altirra_compare.py --build build/zig-windows-release --roms <ROM
 
 The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
 
-## Port a game (Windows, v0.2)
+## Port a game (v0.2)
 
-v0.2 ports standard 8K and 16K cartridges, and XEX files that load into RAM ($0000-$BFFF), on a Windows host. Do these steps one time:
+v0.2 ports standard 8K and 16K cartridges, and XEX files that load into RAM ($0000-$BFFF). The tool makes executables for its own host only. On a Windows host, do these steps one time:
 
 1. Build the project with the `zig-windows-release` preset (refer to "Quick start").
 2. Open a Visual Studio developer shell. Build SDL3 3.4.22 as a static library with the CMake and Ninja of Visual Studio:
@@ -138,6 +138,26 @@ Then port a game:
 ```
 build/zig-windows-release/tool/sallyport.exe port <cartridge or XEX image> --out <folder>/game.exe [--rec <input recording>]...
 ```
+
+### Port a game on Linux
+
+The tool makes Linux executables on a Linux host (target `x86_64-linux-gnu.2.28`). Do these steps one time:
+
+1. Install the SDL3 header packages. On Ubuntu: `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libegl-dev libgl-dev libdrm-dev libgbm-dev ninja-build`.
+2. Build SDL3 3.4.22 as a static library: `sh tools/build_sdl3_linux.sh`. The output is `build/sdl3-zig-linux/libSDL3.a`.
+3. Build the project with the `zig-linux-release` preset. CMake builds the tool `build/zig-linux-release/tool/sallyport`.
+
+Then port a game:
+
+```
+build/zig-linux-release/tool/sallyport port <cartridge or XEX image> --out <folder>/game [--rec <input recording>]...
+```
+
+The executable links only libc, libm, libpthread and libdl. SDL3 loads X11 or Wayland, and ALSA, PulseAudio or PipeWire, when the executable starts.
+
+To look for missed code, `python3 -I tools/missed_code_check.py [game ...]` runs each executable for 108000 frames (30 minutes of game time) with 3 seeds of random input, with no window. The input has only joystick, fire and START. The default folder is `build/ports-linux/` on Linux and `build/ports/` on Windows.
+
+To start a game in `build/ports-linux/` with a specified video driver, use `sh tools/play_wayland.sh <game>` or `sh tools/play_x11.sh <game>` (for example `sh tools/play_wayland.sh joust`). Other arguments go to the game. With no game name, the script lists the games.
 
 The tool does these steps:
 
@@ -176,10 +196,10 @@ Each executable contains translated game code. It is only for the owner of the g
 ## Status
 
 - Version: none. Milestone v0.1. Slices S2 to S9 operate on Linux and on Windows.
-- The v0.1 gate is open. TC-02, TC-10 (on Linux), TC-22 and TC-32 pass. TC-01 passes on Windows with the current input records. The Linux run with these records is not done.
+- All items of the v0.1 gate pass (owner decision 18). TC-01 passes on Windows and on Linux with the current input records.
 - TC-03 passes with the flag "oracle disagreement: atari800" (owner decision, 2026-12-06). The 5 reference cartridges have frames that differ from atari800. Altirra 4.40 agrees with the core on all 18000 frames of each cartridge.
-- Slice S1 is complete only when CI passes on Windows and Linux.
-- v0.2 is in progress. The port tool makes Windows executables for the 5 reference cartridges and for Joust (XEX), and co-simulation (TC-04) passes for each. The gate items that are not done are in `tasks/todo.md`.
+- Slice S1 does not wait for a CI run (owner decision 17).
+- v0.2 is in progress. The port tool makes Windows and Linux executables for the 5 reference cartridges and for 4 XEX games (Joust, Ms. Pac-Man, Star Raiders, Missile Command). Co-simulation (TC-04) passes for each, and the Linux hashes are the same as the Windows hashes. All items of the v0.2 gate pass (owner decisions 16 and 17).
 
 ## Legal
 

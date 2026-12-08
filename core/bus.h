@@ -67,6 +67,8 @@ typedef struct sally_io_dev {
 
 /* Size of the 800 OS ROM ($D800-$FFFF). */
 #define SALLY_OS_800_LEN 10240u
+#define SALLY_OS_XL_LEN 16384u /* $C000-$CFFF, self-test $D000-$D7FF, $D800-$FFFF */
+#define SALLY_BASIC_LEN 8192u
 
 /* IRQ sources. The IRQ line is asserted while one or more are set. */
 enum {
@@ -138,6 +140,18 @@ struct sally_bus {
      * the CPU polls again at the next instruction boundary. */
     uint64_t poll_cycle;
     uint64_t repoll_at;
+
+    /* XL/XE memory control (FR-25b). xl 0: the 800 map, and the fields
+     * below are not used. portb: the port B lines that select the map
+     * (sally_bus_set_portb). xl_reset_held: the Reset key state, for the
+     * edge (machine.c). The image pointers are set by sally_bus_map_xl. */
+    uint8_t xl;
+    uint8_t portb;
+    uint8_t xl_reset_held;
+    const uint8_t *xl_os;    /* SALLY_OS_XL_LEN bytes */
+    const uint8_t *xl_basic; /* SALLY_BASIC_LEN bytes, or NULL (no BASIC) */
+    const uint8_t *xl_cart;
+    size_t xl_cart_len;
 };
 
 /* The flat map: 64 KB of RAM, cleared. Also clears the counter, the data bus
@@ -156,6 +170,26 @@ void sally_bus_init(sally_bus *b);
  */
 int sally_bus_map_800(sally_bus *b, const uint8_t *os_rom, size_t os_len, const uint8_t *cart, size_t cart_len);
 
+/*
+ * The XL/XE with 64K. Call sally_bus_init first.
+ *   $0000-$FFFF RAM, except:
+ *   $D000-$D7FF hardware registers (cannot be disabled)
+ *   port B bit 0 = 1: OS ROM at $C000-$CFFF and $D800-$FFFF
+ *   port B bit 7 = 0 and bit 0 = 1: self-test ROM ($D000-$D7FF of the OS
+ *     image) at $5000-$57FF
+ *   port B bit 1 = 0: BASIC ROM at $A000-$BFFF (if basic is not NULL)
+ *   a cartridge: $8000-$BFFF (16K) or $A000-$BFFF (8K), before BASIC
+ * os must have SALLY_OS_XL_LEN bytes, basic NULL or SALLY_BASIC_LEN bytes.
+ * The map starts with port B $FF (the PIA reset state with the pull-ups).
+ * Returns 0, or -1 with no change if a length is not correct.
+ */
+int sally_bus_map_xl(sally_bus *b, const uint8_t *os, size_t os_len, const uint8_t *basic, size_t basic_len,
+                     const uint8_t *cart, size_t cart_len);
+
+/* Sets the port B lines of the XL map and maps the pages again. No effect
+ * on an 800 map. */
+void sally_bus_set_portb(sally_bus *b, uint8_t portb);
+
 /* Attaches a device to one hardware register page ($D0 to $D7). The device
  * gets all 256 addresses of the page. Returns 0, or -1 if the page is not
  * a hardware register page. */
@@ -167,6 +201,12 @@ void sally_bus_write(sally_bus *b, uint16_t addr, uint8_t value);
 /* One cycle with no CPU bus access (the CPU is stopped by a KIL opcode).
  * The clock device can use the cycle for DMA. */
 void sally_bus_idle(sally_bus *b);
+
+/* The value at addr in the memory map, with no bus cycle, no trace entry
+ * and no change to the bus: RAM and ROM pages only. A hardware register
+ * page gives $FF, because a read of a register can change the device. For
+ * the missed-code stop and the report (not a hardware behavior). */
+uint8_t sally_bus_peek(const sally_bus *b, uint16_t addr);
 
 /* Sets the clock device (NULL: none). */
 void sally_bus_set_clock(sally_bus *b, sally_bus_clock_fn fn, void *ctx);

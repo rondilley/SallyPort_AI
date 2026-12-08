@@ -91,6 +91,8 @@ const char *sally_media_error(sally_media_err e)
         return "the XEX file is not correct: bad header, a segment end before its start, or a cut segment";
     case SALLY_MEDIA_ESEGS:
         return "the XEX file has too many segments";
+    case SALLY_MEDIA_EREPORT:
+        return "the file is not a correct SallyPort missed-code report";
     }
     return "unknown error";
 }

@@ -39,7 +39,7 @@ find_package(Python3 COMPONENTS Interpreter)
 # libsally: the hardware library. Links into outputs and into the port tool.
 # It must never contain the interpreter (AR-07, checked by check_link_lines.py).
 add_library(sally STATIC core/sally_version.c core/bus.c core/pia.c core/antic.c
-  core/gtia.c core/reglog.c core/pokey.c core/machine.c)
+  core/gtia.c core/reglog.c core/pokey.c core/machine.c core/state.c)
 target_include_directories(sally PUBLIC core)
 target_compile_options(sally PRIVATE ${SALLY_WARNINGS})
 target_compile_definitions(sally PRIVATE SALLY_VERSION_STRING="${PROJECT_VERSION}")
@@ -51,7 +51,7 @@ target_link_libraries(sally_interp PUBLIC sally)
 target_compile_options(sally_interp PRIVATE ${SALLY_WARNINGS})
 
 # sally_media: image parsers (SR-01, SR-07). Links into the port tool.
-add_library(sally_media STATIC media/cart.c media/file.c media/xex.c)
+add_library(sally_media STATIC media/cart.c media/file.c media/xex.c media/report.c media/rec.c)
 target_include_directories(sally_media PUBLIC media)
 target_compile_options(sally_media PRIVATE ${SALLY_WARNINGS})
 
@@ -156,6 +156,9 @@ endif()
 add_executable(test_audio tests/test_audio.c platform/sp_audio.c)
 target_include_directories(test_audio PRIVATE ${PROJECT_SOURCE_DIR}/platform)
 target_link_libraries(test_audio PRIVATE sally)
+if(UNIX)
+  target_link_libraries(test_audio PRIVATE m)
+endif()
 target_compile_options(test_audio PRIVATE ${SALLY_WARNINGS})
 add_test(NAME audio COMMAND test_audio)
 
@@ -175,3 +178,29 @@ target_include_directories(test_xex_load PRIVATE runtime)
 target_link_libraries(test_xex_load PRIVATE sally)
 target_compile_options(test_xex_load PRIVATE ${SALLY_WARNINGS})
 add_test(NAME xex_load COMMAND test_xex_load)
+
+# v0.3 P1: machine state save and load. With no arguments, a synthetic OS
+# ROM; with --os and --image, a local corpus title (not in CTest).
+add_executable(test_state tests/test_state.c runtime/sp_xex.c)
+target_include_directories(test_state PRIVATE runtime)
+target_link_libraries(test_state PRIVATE sally_interp sally_media)
+target_compile_options(test_state PRIVATE ${SALLY_WARNINGS})
+add_test(NAME state COMMAND test_state)
+
+# v0.3 P2: the missed-code report format.
+add_executable(test_report tests/test_report.c)
+target_link_libraries(test_report PRIVATE sally_media)
+target_compile_options(test_report PRIVATE ${SALLY_WARNINGS})
+add_test(NAME report COMMAND test_report)
+
+# v0.3 P5: the input recording format (DR-02).
+add_executable(test_rec tests/test_rec.c)
+target_link_libraries(test_rec PRIVATE sally_media)
+target_compile_options(test_rec PRIVATE ${SALLY_WARNINGS})
+add_test(NAME rec COMMAND test_rec)
+
+# v0.3 P6: the XL/XE 64K model (FR-25b).
+add_executable(test_xl tests/test_xl.c)
+target_link_libraries(test_xl PRIVATE sally_interp)
+target_compile_options(test_xl PRIVATE ${SALLY_WARNINGS})
+add_test(NAME xl COMMAND test_xl ${PROJECT_SOURCE_DIR}/third_party/cache/roms_from_atari800)

@@ -3,6 +3,9 @@
  */
 #include "sp_common.h"
 
+#include "cpu_interp.h"
+#include "cpu_ops.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +35,53 @@ int sp_load_cart(const char *path, sally_cart *cart)
         return -1;
     }
     return 0;
+}
+
+int sp_load_xex(const char *path, sp_xex_img *xi)
+{
+    static uint8_t buf[SALLY_QUOTA_XEX];
+    static sally_xex x;
+    size_t len = 0;
+    unsigned i;
+    sally_media_err e = sally_media_read_file(path, buf, sizeof buf, SALLY_QUOTA_XEX, &len);
+    if (e == SALLY_MEDIA_OK)
+        e = sally_xex_parse(buf, len, &x);
+    if (e != SALLY_MEDIA_OK) {
+        fprintf(stderr, "XEX image: %s\n", sally_media_error(e));
+        return -1;
+    }
+    xi->data = buf;
+    xi->len = len;
+    xi->nseg = x.nseg;
+    for (i = 0; i < x.nseg; i++) {
+        xi->seg[i].start = x.seg[i].start;
+        xi->seg[i].end = x.seg[i].end;
+        xi->seg[i].offset = (uint32_t)x.seg[i].offset;
+    }
+    return 0;
+}
+
+int sp_write_xex_table(const sp_xex_img *xi, const char *path)
+{
+    FILE *f = fopen(path, "w");
+    unsigned i;
+    if (f == NULL)
+        return -1;
+    for (i = 0; i < xi->nseg; i++)
+        fprintf(f, "%04X %04X %lu\n", xi->seg[i].start, xi->seg[i].end, (unsigned long)xi->seg[i].offset);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+void sp_xex_step(sally_cpu *c, sally_bus *b)
+{
+    if (!c->halted && (sp_xex_state.state == SP_XEX_BOOT || sp_xex_state.state == SP_XEX_INIT)) {
+        SP_REPOLL;
+        if (!c->nmi_pend && !c->irq_pend && sp_xex_at(&sp_xex_state, c->pc)) {
+            sp_xex_trap(&sp_xex_state, c, b);
+            return;
+        }
+    }
+    sally_cpu_step(c, b);
 }
 
 int sp_rec_load(const char *path, sp_rec *r)

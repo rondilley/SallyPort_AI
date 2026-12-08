@@ -1,8 +1,8 @@
 # SallyPort harness (ARCHITECTURE section 15). Nothing here links into an
 # output. libatari800 (GPL) links only into the targets in harness/oracle.
 
-add_library(sp_common STATIC sp_common.c)
-target_include_directories(sp_common PUBLIC .)
+add_library(sp_common STATIC sp_common.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c)
+target_include_directories(sp_common PUBLIC . ${PROJECT_SOURCE_DIR}/runtime)
 target_link_libraries(sp_common PUBLIC sally_interp sally_media)
 target_compile_options(sp_common PRIVATE ${SALLY_WARNINGS})
 

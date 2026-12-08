@@ -20,11 +20,20 @@
 // then the row hashes (little-endian uint32).
 // SP_TRACE="<first> <last>" (environment): writes the CPU history of frame
 // ticks first..last to <out>.trace, one instruction on each line.
+//
+// SP_XEX=<xex file> and SP_XEX_TABLE=<segment table> (environment, v0.3
+// P7): the XEX loader trap of the SallyPort ports (runtime/sp_xex.c) in
+// Altirra. sp_rows --xex FILE --seg-out FILE writes the table. CPU hooks at
+// DSKINV ($E453) and at the INIT return ($E000) run after the interrupt
+// checks and before the opcode fetch, with no bus cycles and no change to
+// memory, as the trap of the core does. The bytes go through the CPU write
+// path: RAM, the device of an I/O page, or no effect on a ROM page.
 
 #include "pia.h"
 #include "gtia.h"
 #include "cpu.h"
 #include "antic.h"
+#include "cpuhookmanager.h"
 #include <at/atcore/scheduler.h>
 #include <at/atcpu/history.h>
 
@@ -33,6 +42,144 @@ namespace {
 		uint32 frame;
 		uint8 stick, trig, consol;
 	};
+
+	struct SPXexSeg {
+		uint16 start, end;	// end included
+		uint32 offset;		// offset of the first data byte in the file
+	};
+
+	// The XEX loader trap of runtime/sp_xex.c (states and addresses).
+	class SPXexTrap {
+	public:
+		enum { kOff, kBoot, kInit, kDone };
+		static constexpr uint16 kTrapBoot = 0xE453;
+		static constexpr uint16 kTrapInit = 0xE000;
+
+		vdfastvector<uint8> mImage;
+		vdfastvector<SPXexSeg> mSegs;
+		int mState = kOff;
+		size_t mNext = 0;
+		bool mbRunSet = false;
+		ATCPUHookNode *mpHookBoot = nullptr;
+		ATCPUHookNode *mpHookInit = nullptr;
+
+		bool Load(const char *xexPath, const char *tablePath, VDStringA& err);
+		void Install();
+		void Remove();
+		uint8 OnHook(uint16 pc);
+
+	private:
+		static bool Covers(const SPXexSeg& s, uint32 a) { return a >= s.start && a <= s.end; }
+		static uint16 Word(uint16 a) { return (uint16)(g_sim.DebugReadByte(a) | (g_sim.DebugReadByte((uint16)(a + 1)) << 8)); }
+		static void Push(uint8 v) {
+			ATCPUEmulator& cpu = g_sim.GetCPU();
+			uint8 s = cpu.GetS();
+			g_sim.GetCPUMemory().WriteByte((uint16)(0x100 | s), v);
+			cpu.SetS((uint8)(s - 1));
+		}
+	};
+
+	bool SPXexTrap::Load(const char *xexPath, const char *tablePath, VDStringA& err) {
+		FILE *f = fopen(xexPath, "rb");
+		if (!f) {
+			err = "xex-open";
+			return false;
+		}
+		uint8 buf[65536];
+		size_t n;
+		while((n = fread(buf, 1, sizeof buf, f)) > 0)
+			mImage.insert(mImage.end(), buf, buf + n);
+		fclose(f);
+
+		f = fopen(tablePath, "r");
+		if (!f) {
+			err = "xex-table-open";
+			return false;
+		}
+		char line[128];
+		while(fgets(line, sizeof line, f)) {
+			unsigned s, e;
+			unsigned long off;
+			if (sscanf(line, "%x %x %lu", &s, &e, &off) != 3)
+				continue;
+			if (s > e || e > 0xFFFF || off + (e - s) >= mImage.size()) {
+				fclose(f);
+				err = "xex-table-bad";
+				return false;
+			}
+			mSegs.push_back(SPXexSeg { (uint16)s, (uint16)e, (uint32)off });
+		}
+		fclose(f);
+		if (mSegs.empty()) {
+			err = "xex-table-empty";
+			return false;
+		}
+		mState = kBoot;
+		return true;
+	}
+
+	void SPXexTrap::Install() {
+		ATCPUHookManager& hm = *g_sim.GetCPU().GetHookManager();
+		mpHookBoot = hm.AddHook(kATCPUHookMode_Always, kTrapBoot, 0, [this](uint16 pc) { return OnHook(pc); });
+		mpHookInit = hm.AddHook(kATCPUHookMode_Always, kTrapInit, 0, [this](uint16 pc) { return OnHook(pc); });
+	}
+
+	void SPXexTrap::Remove() {
+		ATCPUHookManager& hm = *g_sim.GetCPU().GetHookManager();
+		if (mpHookBoot) {
+			hm.RemoveHook(mpHookBoot);
+			mpHookBoot = nullptr;
+		}
+		if (mpHookInit) {
+			hm.RemoveHook(mpHookInit);
+			mpHookInit = nullptr;
+		}
+	}
+
+	// Returns 0x4C (the PC changed: the CPU checks again at the new PC) when
+	// the trap applies, else 0 (the instruction runs).
+	uint8 SPXexTrap::OnHook(uint16 pc) {
+		if (!((mState == kBoot && pc == kTrapBoot) || (mState == kInit && pc == kTrapInit)))
+			return 0;
+
+		ATCPUEmulator& cpu = g_sim.GetCPU();
+		ATCPUEmulatorMemory& mem = g_sim.GetCPUMemory();
+
+		if (mState == kBoot) {
+			// The state after a disk boot that worked (sp_xex.c): BOOT? = 1,
+			// COLDST = 0, DOSINI = the first RTS byte of the OS ROM.
+			uint16 rts = 0;
+			for(uint32 a = 0xD800; a < 0x10000; ++a) {
+				if (g_sim.DebugReadByte((uint16)a) == 0x60) {
+					rts = (uint16)a;
+					break;
+				}
+			}
+			mem.WriteByte(0x09, 0x01);
+			mem.WriteByte(0x244, 0x00);
+			mem.WriteByte(0x0C, (uint8)(rts & 0xFF));
+			mem.WriteByte(0x0D, (uint8)(rts >> 8));
+		}
+
+		while(mNext < mSegs.size()) {
+			const SPXexSeg& s = mSegs[mNext++];
+			for(uint32 a = s.start; a <= s.end; ++a)
+				mem.WriteByte((uint16)a, mImage[s.offset + (a - s.start)]);
+			if (Covers(s, 0x2E0) || Covers(s, 0x2E1))
+				mbRunSet = true;
+			if (Covers(s, 0x2E2) || Covers(s, 0x2E3)) {
+				Push((uint8)((kTrapInit - 1) >> 8));
+				Push((uint8)((kTrapInit - 1) & 0xFF));
+				mState = kInit;
+				cpu.SetPC(Word(0x2E2));
+				return 0x4C;
+			}
+		}
+
+		mState = kDone;
+		cpu.SetPC(mbRunSet ? Word(0x2E0) : mSegs[0].start);
+		return 0x4C;
+	}
 
 	class ATDebuggerActiveCmdSPRun final : public vdrefcounted<IATDebuggerActiveCommand>, public IATSchedulerCallback {
 	public:
@@ -64,6 +211,7 @@ namespace {
 		uint32 mTraceFirst = 1, mTraceLast = 0, mTraceBase = 0;
 		bool mbDone = false;
 		vdfastvector<uint32> mHashes;
+		SPXexTrap mXex;
 	};
 
 	void ATDebuggerActiveCmdSPRun::BeginCommand(IATDebugger *debugger) {
@@ -103,6 +251,17 @@ namespace {
 		g_sim.SetLockedRandomSeed(1);
 
 		mPiaInput = g_sim.GetPIA().AllocInput();
+		const char *xexPath = getenv("SP_XEX");
+		const char *xexTable = getenv("SP_XEX_TABLE");
+		if (xexPath && *xexPath) {
+			VDStringA err;
+			if (!xexTable || !mXex.Load(xexPath, xexTable, err)) {
+				Finish(err.empty() ? "xex-table-missing" : err.c_str());
+				return;
+			}
+			mXex.Install();
+		}
+
 		g_sim.ColdReset();
 		ApplyInput(0);
 
@@ -113,6 +272,7 @@ namespace {
 	}
 
 	void ATDebuggerActiveCmdSPRun::EndCommand() {
+		mXex.Remove();
 		g_sim.GetScheduler()->UnsetEvent(mpLineZeroEvent);
 		g_sim.GetGTIA().RemoveRawFrameCallback(&mRawFrameFn);
 		g_sim.GetEventManager()->RemoveEventCallback(mEventId);

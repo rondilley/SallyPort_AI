@@ -9,7 +9,9 @@
  * HWREF: Altirra HRM 2.5 "Addressing", "I/O ports", "Control lines";
  * 7.1 "Joystick"; 14.7 register list.
  *
- * The XL/XE memory control through port B is FR-25b (v0.3), not here.
+ * XL/XE (FR-25b): port B selects the memory map (sally_pia_portb_to_bus,
+ * sally_bus_set_portb). Port B reads give the output for output bits
+ * (HRM 2.5 "I/O direction").
  */
 #ifndef SALLY_PIA_H
 #define SALLY_PIA_H
@@ -50,6 +52,9 @@ void sally_pia_write(sally_pia *p, sally_bus *b, uint16_t addr, uint8_t value);
 /* External state of port A (port 0) or port B (port 1). For joysticks: bits
  * 0 to 3 are up, down, left, right of port 1 (or 3), bits 4 to 7 of port 2
  * (or 4), and 0 means pressed. */
+/* XL/XE: sends the port B lines to the memory map of the bus. */
+void sally_pia_portb_to_bus(const sally_pia *p, sally_bus *b);
+
 void sally_pia_set_port(sally_pia *p, unsigned port, uint8_t value);
 
 /* Input lines CA1, CA2 and CB1 (level 0 or 1). */
