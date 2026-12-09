@@ -2043,7 +2043,12 @@ static int batch_item_main(int argc, char **argv)
         return usage();
     snprintf(list, sizeof list, "%s/batch_list.txt", dir);
     snprintf(rowp, sizeof rowp, "%s/items/%05lu.row", dir, idx);
+    /* Windows starts only a file with the .exe extension. */
+#ifdef _WIN32
+    snprintf(outp, sizeof outp, "%s/items/%05lu.exe", dir, idx);
+#else
     snprintf(outp, sizeof outp, "%s/items/%05lu", dir, idx);
+#endif
     if (sp_batch_list_get(list, idx, image_path, sizeof image_path, rel, sizeof rel) != 0) {
         snprintf(rel, sizeof rel, "?");
         fail = SP_FAIL_UNCLASSIFIED;
@@ -2183,6 +2188,10 @@ static int batch_item_main(int argc, char **argv)
         remove(outp);
         snprintf(w, sizeof w, "%s.work", outp);
         sp_batch_rm_dir(w);
+#ifdef _WIN32
+        snprintf(w, sizeof w, "%s/items/%05lu.pdb", dir, idx); /* the zig cc debug data */
+        remove(w);
+#endif
     }
 
 row:

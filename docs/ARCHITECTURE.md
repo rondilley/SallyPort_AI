@@ -22,7 +22,7 @@ SallyPort is two programs that share one library.
 
 The port tool also links the interpreter (`core/cpu_interp.c`). The hardware library plus the interpreter is the **development emulator**. The port tool uses it for the settings probe, the capture, the co-simulation reference and `sallyport play`.
 
-The interpreter does not link into an output executable. A CI link-line check enforces this (AR-07, OPR-06, TC-14).
+The interpreter does not link into an output executable. A local CTest link-line check enforces this (AR-07, OPR-06, TC-14).
 
 A third program, **the oracle harness** (`sp-oracle`), links `libatari800` (GPL) for tests. It does not link into an output executable (AR-06).
 
@@ -597,7 +597,7 @@ For a translated executable, the harness reads the frame hashes and memory hashe
 
 1. `libatari800` gives a step for each frame and full access to the machine state. Thus the harness can compare memory, not only pictures.
 2. A different program keeps GPL code out of the outputs (AR-06). It also keeps atari800 code out of the port tool, so that a change of license or a dual license stays possible. (xAI recommended that the port tool include the oracle as a verify command. That links `libatari800` into the tool. SallyPort did not accept this recommendation.)
-3. CI enforces the boundary. The link lines of the runtime and of the outputs must not contain `libatari800` or other GPL objects (OPR-05).
+3. A local CTest check enforces the boundary. The link lines of the runtime and of the outputs must not contain `libatari800` or other GPL objects (OPR-05).
 
 **RANDOM values.** atari800 7.2.1 calculates RANDOM from its own horizontal position, which is 1 or 2 cycles different from the hardware cycle. For a compare, the harness records each RANDOM value that the atari800 CPU reads, and the core CPU gets the same values. On Linux, the linker flag `--wrap=POKEY_GetByte` makes the record. zig 0.17.1 for Windows does not support it, so for a Windows target `harness/oracle/wrap_symbol.cmake` renames the symbol in a copy of `libatari800.a` in the build folder (with `objcopy`). The result is the same as `--wrap`, and atari800 does not change.
 
@@ -654,9 +654,9 @@ Level d is heuristic. The batch report shows it, but BC-03 uses level e. Level e
 
 **Observability.** The tool logs each step with its duration (OR-01). The debug overlay of the executable shows frame time, audio fill, guard checks and variant selections (OR-02). A crash report holds the hardware library state and the last part of the register log (OR-04).
 
-**Hardware citations (MR-02).** Each core function that models hardware behavior has a `HWREF: <document> <section>` comment, for example `HWREF: Altirra HRM 4.9`. A CI script counts the core functions that have no `HWREF`, and it shows them in each build report.
+**Hardware citations (MR-02).** Each core function that models hardware behavior has a `HWREF: <document> <section>` comment, for example `HWREF: Altirra HRM 4.9`. A local CTest check counts the core functions that have no `HWREF`, and it shows them in each build report.
 
-**CI (OPR-02, OPR-05, OPR-06).** CI runs on Windows hosts and Linux hosts. Each commit starts these steps:
+**Local tests (OPR-02, OPR-05, OPR-06).** The project has no CI service (owner decision, 2026-12-08). The owner runs `ctest --preset <name>` on Windows and on Linux. The CTest run has these steps:
 
 - Build the two targets.
 - Unit tests, `tests/cpu_single_step` and determinism.
@@ -668,7 +668,7 @@ Level d is heuristic. The batch report shows it, but BC-03 uses level e. Level e
 - The `HWREF` count.
 - The repository hygiene check (TC-22).
 
-The oracle harness is a different CI task and a different build target. The corpus runs (TC-05, BC-03) are only local, because the corpus is not in the repository.
+The oracle harness is a different build target. The corpus runs (TC-05, BC-03) are only local, because the corpus is not in the repository.
 
 **Cost.** No cloud services. The only costs are the time of the owner and machine time.
 
@@ -771,7 +771,7 @@ sequenceDiagram
 | Translator defect | TC-04 difference in the port | The port stops with an error. Repair the generator. |
 | Guard miss (code changed, block ran) | TC-04 difference, incorrect frames in play | The design prevents this. The debug overlay counts guard checks. Repair the defect and add a test. |
 | Too many variants (code that changes its opcodes) | SR-07 quota stop, port report | Report the addresses. Section 19 item 13. |
-| Interpreter on an output link line | CI link-line check (OPR-06, TC-14) | The CI build stops. Repair the build. |
+| Interpreter on an output link line | Local CTest link-line check (OPR-06, TC-14) | The test fails. Repair the build. |
 | Title must have proprietary OS behavior | Same failure in oracle and SallyPort with AltirraOS | Status "needs Atari OS". User alternative FR-34. |
 | Oracle defect | Oracle disagreement (Altirra is different from atari800) | Altirra arbiter policy. |
 | Settings probe selects an incorrect model | Level e failure after level c pass | Override (FR-06). Improve the sequence of the trials. |
@@ -848,7 +848,7 @@ Each MUST group and the section that satisfies it. SUCCESS_CRITERIA section 3.1 
 | SR-01, SR-05, SR-07 | 6, 8, 14 |
 | SR-02, SR-08 | 11, 14 |
 | SR-03, SR-09 | 6, 14 |
-| SR-04 | 14 (CI hygiene) |
+| SR-04 | 14 (local hygiene test) |
 | IR-01, IR-02, IR-06 | 12 |
 | IR-03, IR-04 | 10, 11 |
 | IR-05 | 7 |

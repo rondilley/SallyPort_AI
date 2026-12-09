@@ -139,7 +139,7 @@ foreach(_case
 endforeach()
 
 if(Python3_Interpreter_FOUND)
-  # Unit tests of the two CI check tools, with good and bad cases.
+  # Unit tests of the two check tools, with good and bad cases.
   add_test(NAME tools_unit
            COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/test_tools.py)
   # TC-22: key and ROM hygiene of the files that git tracks or has staged.
@@ -171,6 +171,36 @@ add_executable(test_media tests/test_media.c)
 target_link_libraries(test_media PRIVATE sally_media)
 target_compile_options(test_media PRIVATE ${SALLY_WARNINGS})
 add_test(NAME media COMMAND test_media)
+
+# v0.3 P9: fuzz targets for the CART and XEX parsers (TC-20). Only with
+# -DSALLY_FUZZ=ON; the runs are manual (1 hour each), not CTest.
+#   MSVC: libFuzzer with AddressSanitizer (fuzz_cart, fuzz_xex).
+#   clang (not zig): libFuzzer with AddressSanitizer and UBSan.
+#   clang and zig cc: fuzz_replay_cart and fuzz_replay_xex run the saved
+#   inputs with UBSan in trap mode (MSVC has no UBSan).
+option(SALLY_FUZZ "Build the parser fuzz targets (TC-20)" OFF)
+if(SALLY_FUZZ)
+  foreach(_t cart xex)
+    if(MSVC OR (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT ZIG_EXE))
+      add_executable(fuzz_${_t} tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c)
+      target_include_directories(fuzz_${_t} PRIVATE media)
+      target_compile_options(fuzz_${_t} PRIVATE ${SALLY_WARNINGS})
+      if(MSVC)
+        target_compile_options(fuzz_${_t} PRIVATE /fsanitize=address /fsanitize=fuzzer /Zi)
+        target_link_options(fuzz_${_t} PRIVATE /DEBUG /INCREMENTAL:NO)
+      else()
+        target_compile_options(fuzz_${_t} PRIVATE -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+        target_link_options(fuzz_${_t} PRIVATE -fsanitize=fuzzer,address,undefined)
+      endif()
+    endif()
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+      add_executable(fuzz_replay_${_t} tests/fuzz/fuzz_replay.c tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c)
+      target_include_directories(fuzz_replay_${_t} PRIVATE media)
+      target_compile_options(fuzz_replay_${_t} PRIVATE ${SALLY_WARNINGS} -fsanitize=undefined -fsanitize-trap=undefined
+                             -fno-sanitize-recover=all)
+    endif()
+  endforeach()
+endif()
 
 # v0.2: the XEX loader trap of the outputs and the port tool (FR-33).
 add_executable(test_xex_load tests/test_xex_load.c runtime/sp_xex.c)

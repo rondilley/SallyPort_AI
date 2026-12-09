@@ -65,7 +65,6 @@ The build uses CMake with a Makefiles generator, because the link-line check rea
 | `clang` | Linux | clang |
 | `zig-linux` | Linux or Windows (cross build) | zig cc, glibc 2.28 |
 | `zig-windows`, `zig-windows-release` | Windows (msys CMake) | zig cc |
-| `zig-windows-ci` | Windows (native CMake, `mingw32-make`) | zig cc, CI only |
 | `msvc` | Windows (Visual Studio developer shell, NMake) | MSVC cl |
 
 Use a `-release` preset for speed measurements (TC-10).

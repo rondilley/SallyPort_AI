@@ -46,7 +46,7 @@ def sha256_file(path):
 
 
 def corpus_hashes(root):
-    """SHA-256 of each file in the local corpus. Empty if the folder is not there (CI)."""
+    """SHA-256 of each file in the local corpus. Empty if the folder is not there."""
     hashes = set()
     base = os.path.join(root, CORPUS_DIR)
     if not os.path.isdir(base):

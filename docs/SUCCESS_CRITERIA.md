@@ -45,7 +45,7 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-02 | CPU correct operation | 100% pass of a public per-instruction 6502 test set (ARCHITECTURE names it) in each category: documented opcodes, undocumented opcodes (stable ones exact, unstable ones as the set defines), decimal mode, page-crossing cycles, branch timing, stack wrap, read-modify-write bus cycles. Plus core tests for reset, IRQ and NMI vectors and interrupt latency against the Altirra Hardware Reference Manual. | MVP v0.1 |
 | TC-03 | Oracle frame match, reference set | Each reference title: frame match for each frame of a recorded session of a minimum of 18000 frames (5 minutes), enhancement off, on the two OS targets. From v0.2, the test runs the translated executable. At v0.1, it runs the development emulator, because there is no translator at that time. | MVP for the MVP formats, Scale for all |
 | TC-04 | Co-simulation (mandatory for each port) | Each port: the headless `verify` mode of the translated executable and the development emulator give the same frame and memory hashes. The test uses the capture runs and one more recording. 0 differences. | MVP v0.2 |
-| TC-05 | Corpus status levels | At v0.3, the report has levels a and b only (decision 19). The report gives each unique corpus title the highest level that it gets to, with results for each level and each class (never one combined pass, and no missed-code stop at levels c to f). The levels are **a** parses and is classified, **b** loads and gets to a stable first frame, **c** gets to an interactive condition (the screen changes in reply to input). Next, **d** starts gameplay through the class input script, and **e** agrees with the oracle for 3600 frames of gameplay after level d. Then **f** agrees with the oracle for 18000 frames of a recorded session (reference titles only), and attract-mode frames count only for levels b and c.  | MVP v0.3 for cartridges and XEX, Scale for the other classes |
+| TC-05 | Corpus status levels | At v0.3, the report has levels a and b only (decision 19), and the v0.3 gate has no corpus run (decision 21). The report gives each unique corpus title the highest level that it gets to, with results for each level and each class (never one combined pass, and no missed-code stop at levels c to f). The levels are **a** parses and is classified, **b** loads and gets to a stable first frame, **c** gets to an interactive condition (the screen changes in reply to input). Next, **d** starts gameplay through the class input script, and **e** agrees with the oracle for 3600 frames of gameplay after level d. Then **f** agrees with the oracle for 18000 frames of a recorded session (reference titles only), and attract-mode frames count only for levels b and c.  | MVP v0.3 for cartridges and XEX, Scale for the other classes |
 | TC-06 | Acid800 | Record the result for each release. No release has more failures than the previous release. The target for v1.0 is equal to or better than the atari800 baseline file. | Scale |
 | TC-07 | Enhancement does not change logic | For each reference title, the memory hashes at each frame are the same with stage 1, stage 2 and stage 3 on and off. This applies to the graphics stages and to the audio stages. With audio enhancement off, the audio samples are the same as the reference samples of the audio log. | MVP for stage 1, vNext for stages 2 and 3 |
 | TC-08 | Failure classification | Each corpus title that fails has one failure class: bad image, "needs Atari OS", unsupported format, missed-code stop, oracle error, SallyPort defect, or not classified. "Not classified" is less than 5% of failures. | MVP v0.3 |
@@ -91,8 +91,8 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | BC-04 | Manual screenshot compare | Owner record | 15/20 better | Each vNext release |
 | BC-05 | Removed (decision 17) | - | - | - |
 | TC-01 | `tests/determinism`, and the port reports | Reference set (local) | Identical hashes | Each release (decision 18) |
-| TC-02 | `tests/cpu_single_step` | Public per-instruction 6502 test set | 100% | Each commit |
-| TC-03 | `tests/oracle_match` with libatari800 | Input recordings in `tests/recordings/` | 0 mismatched frames | Each commit (homebrew), each release (reference set) |
+| TC-02 | `tests/cpu_single_step` | Public per-instruction 6502 test set | 100% | Each test run |
+| TC-03 | `tests/oracle_match` with libatari800 | Input recordings in `tests/recordings/` | 0 mismatched frames | Each test run (homebrew), each release (reference set) |
 | TC-04 | `tests/cosim` (also in the port command) | Capture runs and one recording | 0 differences | Each port, from v0.2 |
 | TC-06 | `tests/acid800` | Acid800 ATR (MIT) | No regression | Each release |
 | TC-07 | `tests/enhance_invariance` | Reference set recordings | Identical memory hashes | Each release |
@@ -100,11 +100,11 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-12 | `tests/capture_coverage` | Test recordings (`--no-capture`) of the MVP reference set (local) | 0 missed-code stops, rounds reported | Each release, from v0.3 |
 | TC-13 | Capture statistics in `sallyport batch` | Capture databases of the corpus (local) | Reported, no threshold | Each release, from v0.4 |
 | TC-14 | Local test `link_lines` and each port | Output link lines | 0 interpreter objects | Each test run and each port, from v0.2 |
-| TC-20 | `tests/fuzz` | Generated inputs, corpus bad files | 0 crashes | Nightly (CI) |
+| TC-20 | `tests/fuzz` | Generated inputs, corpus bad files | 0 crashes | Each release (local) |
 | TC-21 | Removed (decision 17) | - | - | - |
 | TC-22 | Local test `hygiene` | Repository | 0 files | Each test run |
 | TC-30 | Build with each available compiler | Source tree | One compiler or more builds. 0 warnings is the target | Each test run |
-| TC-31 | `tests/forced_mismatch` | Homebrew title with a changed frame | Files written | Each commit |
+| TC-31 | `tests/forced_mismatch` | Homebrew title with a changed frame | Files written | Each test run |
 
 ---
 
@@ -140,7 +140,7 @@ Each requirement group maps to the criteria that prove it. A requirement with no
 | IR-06 | TC-06 |
 | DR-01 to DR-06 | TC-01 (DR-02), TC-04 (DR-02, DR-03), TC-08 (DR-04), inspection |
 | OR-01 to OR-04 | TC-31, inspection |
-| OPR-05 | CI link-line check (each commit) |
+| OPR-05 | Local test `link_lines` (each test run) |
 | OPR-06, AR-07 (no interpreter in outputs) | TC-14 |
 | AR-01 to AR-06, MR-01 to MR-04 | TC-30, TC-32, TC-07 (AR-05), TC-04 (AR-03, AR-04), inspection |
 | TR-01 to TR-06 | TC-02, TC-03, TC-04, TC-06, TC-20, section 4 |

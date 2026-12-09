@@ -218,12 +218,14 @@ In this section, "the core" is the hardware library plus the micro-op definition
 
 ## 7. Operational requirements
 
+The project has no CI service. All checks run locally as CTest tests (owner decision, 2026-12-08).
+
 - **OPR-01 [MVP]** The project MUST build from one source tree on Windows 11 and on Linux with one documented command for each. Origin: owner.
-- **OPR-02 [MVP]** CI MUST build the two targets and run the unit tests, the core tests and the oracle tests. It MUST run them on homebrew and public-domain images that the repository can hold. Origin: owner.
+- **OPR-02 [MVP]** The local CTest run MUST build the two targets and run the unit tests, the core tests and the oracle tests. It MUST run them on homebrew and public-domain images that the repository can hold. Origin: owner.
 - **OPR-03 [Scale]** Corpus runs MUST run locally on the owner's machine, because the corpus is not in the repository. Origin: SR-04.
 - **OPR-04 [MVP]** Each executable and the README MUST tell the user that output executables contain translated game code and are only for the image owner. Origin: research.
-- **OPR-05 [MVP v0.1]** CI MUST give a failure result if a runtime, core or output link line contains `libatari800` or a different GPL library or object. The oracle harness MUST be an isolated build target. Origin: AR-06, research.
-- **OPR-06 [MVP v0.2]** CI MUST give a failure result if an output link line contains the interpreter object (`cpu_interp`). Origin: AR-07, owner.
+- **OPR-05 [MVP v0.1]** A runtime, core or output link line MUST NOT contain `libatari800` or a different GPL library or object. If one does, the local CTest run MUST give a failure result. The oracle harness MUST be an isolated build target. Origin: AR-06, research.
+- **OPR-06 [MVP v0.2]** The local CTest run MUST give a failure result if an output link line contains the interpreter object (`cpu_interp`). Origin: AR-07, owner.
 
 ---
 
@@ -246,7 +248,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **MR-01 [MVP]** The 6502 instruction definition MUST be one table or one generator input that makes the interpreter and the translator. Origin: FR-42.
 - **MR-02 [MVP]** Each hardware behavior in the core MUST have a comment of the form `HWREF: <document> <section>`. The comment MUST cite the section of the Altirra Hardware Reference Manual or other document that defines the behavior.
 
-  A CI check MUST count core functions with no `HWREF` and report them. Origin: defensive engineering, research.
+  A local CTest check MUST count core functions with no `HWREF` and report them. Origin: defensive engineering, research.
 - **MR-03 [MVP]** Code MUST compile on each compiler that is available on the build computer (zig cc, gcc, clang, MSVC). zig cc is the fallback. Code SHOULD compile with no warnings at the selected warning level. Origin: OPR-01. Owner decision 17 (2026-12-07).
 - **MR-04 [Scale]** A new cartridge bank-switching type MUST cause changes in one module only. Origin: FR-16.
 
@@ -258,7 +260,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **TR-02 [MVP]** The oracle test MUST compare each frame (pixel-exact, before enhancement) and the memory at set frames for a recorded input session. Origin: owner.
 - **TR-03 [MVP v0.2]** Each port MUST pass the co-simulation test. The headless `verify` mode of the translated executable and the development emulator MUST give the same frame and memory hashes. The test uses the capture runs and one more input recording. Origin: FR-42, research.
 - **TR-04 [Scale]** The project MUST record the Acid800 results for each release. A release MUST NOT have more failures than the previous release. Origin: IR-06.
-- **TR-05 [MVP]** Parser fuzz tests MUST run on each image parser for a set time in CI. Origin: SR-01.
+- **TR-05 [MVP]** Parser fuzz tests MUST run on each image parser for a set time in a local CTest run. Origin: SR-01.
 - **TR-06 [MVP]** A test MUST NOT count as a pass if it used a stub for the core, the oracle or the compiler. Origin: SUCCESS_CRITERIA 4.
 
 ---
@@ -273,7 +275,7 @@ Each milestone has a gate. The next milestone does not start until the gate pass
 |---------|--------|----------|------|
 | v0.1 | Foundation: truth | Development emulator, headless: hardware library (ANTIC, GTIA, POKEY, PIA, bus, memory map) plus the interpreter from the micro-op definition. 800 48K NTSC, AltirraOS 800, 8K/16K cartridges, libatari800 oracle harness, determinism. | TC-02, TC-01 (headless), TC-03 on the 5 standard cartridges on the development emulator, TC-10 measured, TC-32 inspection |
 | v0.2 | Foundation: first native port | Capture (FR-40, FR-46) and translator (FR-41, FR-42, FR-44, AR-03, AR-04) for standard 8K/16K cartridges. Output executable with the hardware library and no interpreter (AR-07, OPR-06). SDL3 window, input, audio, stage 1 (graphics FR-60 to FR-62, audio FR-68, FR-69), register log, port command, Windows and Linux builds | TC-04 at 0 differences. TC-03 of the translated executable on the 5 standard cartridges (decision 16). TC-14 (no interpreter on an output link line). TC-22 and TC-30 as local tests. Owner play session on the MVP cartridges (decision 17) |
-| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-05 levels a and b reported for cartridges and XEX (decision 19). TC-20 for CART and XEX |
+| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-20 for CART and XEX. The batch mode has levels a and b, with no corpus run in the gate (decisions 19 and 21) |
 | v0.4 | Breadth: self-modifying code | Operand-dynamic translation and code variants (FR-49), guards (FR-43), corpus statistics of run-time code (TC-13), cross-target build (FR-04) | TC-13 statistics for the MVP reference set and the cartridge and XEX classes. TC-03 and TC-04 at 0 differences on the reference titles that TC-13 shows to have run-time code |
 | v0.5 | Breadth | XEGS cartridges, SIO service (SIOV trap), k-file ATR through OS boot, 130XE, PAL | TC-03 and TC-04 on the Scale reference titles of these classes |
 | v0.6 | Breadth | Read-only bootable ATR, serial bus mode for custom loaders | Same, for bootable ATR |

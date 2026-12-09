@@ -50,7 +50,7 @@ endif()
 set(_sally_wrap "${CMAKE_BINARY_DIR}/zig-wrappers")
 set(_sally_cache "${CMAKE_BINARY_DIR}/zig-cache")
 file(MAKE_DIRECTORY "${_sally_wrap}")
-# A native Windows CMake (CI runner, MinGW Makefiles) cannot run a shell
+# A native Windows CMake (for example the Visual Studio CMake) cannot run a shell
 # script, so it gets .cmd wrappers. An msys or Linux CMake gets sh wrappers.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
   set(_sally_ext ".cmd")
