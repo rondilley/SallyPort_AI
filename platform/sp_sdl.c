@@ -1,0 +1,578 @@
+/*
+ * sp_sdl.c - SDL3 platform layer of an output executable and of
+ * `sallyport play` (ARCHITECTURE section 10, sp_platform.h): window, stage
+ * 1 picture (palette, scaling, CRT scan lines), keyboard and gamepad input,
+ * audio and frame pacing. It reads the machine state (frame buffer, audio
+ * log) and writes only the input (AR-05), with sp_input_apply at the start
+ * of each frame, as each replay does.
+ *
+ * Keys (F1 shows them in the executable):
+ *   arrows = joystick; Left Ctrl, Space or Z = fire
+ *   F2 or Enter = START, F3 = SELECT, F4 = OPTION, F5 = Atari Reset key
+ *   letters, digits and punctuation = Atari keys (HRM 5.8 Table 11);
+ *   Space, Z and P are not Atari keys (fire and pause), except with Right
+ *   Alt held (many games use the Atari Space key as their pause key);
+ *   Shift = Atari Shift, Right Ctrl = Atari Control, Pause = Break,
+ *   ` = Atari Esc, Backspace, Tab, Caps Lock, keypad Enter = Atari Return
+ *   F1 help, F6 audio stage 1 on/off, F7 CRT scan lines on/off, F8 scale
+ *   mode, F9 cold restart, F11 or Alt+Enter full screen, P pause, Esc quit
+ * Gamepad: D-pad or left stick = joystick, A = fire, Start = START,
+ * Back = SELECT, X = OPTION.
+ * Other joystick (a device that SDL has no gamepad mapping for, for example
+ * an Atari-style USB stick): axes 0 and 1 or hat 0 = joystick, each button =
+ * fire.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <SDL3/SDL.h>
+
+#include "sp_audio.h"
+#include "sp_input.h"
+#include "sp_platform.h"
+
+#define VIEW_COL0 24u /* the TC-03 window: frame buffer columns 24 to 359 */
+#define VIEW_W 336
+#define VIEW_H 240
+#define AUDIO_RATE 48000
+/* HWREF: HRM 4.2 "Display timing": machine clock NTSC 1.789773 MHz with
+ * 262 lines of 114 cycles; PAL 1.773447 MHz with 312 lines (35568 cycles). */
+#define NTSC_CPU_HZ 1789772.5
+#define PAL_CPU_HZ 1773447.0
+#define NTSC_FRAME_NS 16688154ull /* 29868 / NTSC_CPU_HZ */
+#define PAL_FRAME_NS 20055857ull  /* 35568 / PAL_CPU_HZ */
+/* Pixel aspect of a hires pixel (FR-60): NTSC about 0.857, PAL about 1.04. */
+#define NTSC_ASPECT (6.0 / 7.0)
+#define PAL_ASPECT 1.04
+
+/* ---- Stage 1 palette ------------------------------------------------------- */
+/* A GTIA color byte: bits 4-7 hue, bits 1-3 luminance. The palette comes
+ * from parameters (FR-60, ARCHITECTURE section 10): a YIQ model with hue 0
+ * gray and hues 1 to 15 at equal angle steps. It is not a copy of an
+ * emulator table. PAL uses a different hue start and step. */
+
+static uint32_t palette[256];
+
+static void make_palette(int pal)
+{
+    const double pi = 3.14159265358979323846;
+    const double start_deg = pal ? -30.0 : -15.0, step_deg = pal ? 23.0 : 24.0, sat = pal ? 0.20 : 0.22;
+    unsigned v;
+    for (v = 0; v < 256u; v++) {
+        unsigned hue = v >> 4, lum = (v >> 1) & 7u;
+        double y = 0.06 + 0.94 * (double)lum / 7.0;
+        double i = 0.0, q = 0.0, r, g, b;
+        if (hue != 0) {
+            double a = (start_deg + step_deg * (double)(hue - 1)) * pi / 180.0;
+            i = sat * cos(a);
+            q = sat * sin(a);
+        }
+        r = y + 0.956 * i + 0.621 * q;
+        g = y - 0.272 * i - 0.647 * q;
+        b = y - 1.106 * i + 1.703 * q;
+        r = r < 0 ? 0 : r > 1 ? 1 : r;
+        g = g < 0 ? 0 : g > 1 ? 1 : g;
+        b = b < 0 ? 0 : b > 1 ? 1 : b;
+        palette[v] = 0xFF000000u | ((uint32_t)(r * 255.0 + 0.5) << 16) | ((uint32_t)(g * 255.0 + 0.5) << 8) |
+                     (uint32_t)(b * 255.0 + 0.5);
+    }
+}
+
+/* ---- Audio ---------------------------------------------------------------- */
+
+static sally_audio_step steps[65536];
+static sally_audio_log alog;
+static sp_audio aud;
+static int16_t samples[4096];
+
+/* ---- Input ---------------------------------------------------------------- */
+
+static SDL_Gamepad *pad;
+/* A joystick that is not a gamepad. SDL sends no gamepad events for it. */
+static SDL_Joystick *joy;
+
+/* A console key press stays on for a minimum number of frames. Some games
+ * read CONSOL only every few frames (Asteroids needs about 9), so a short
+ * tap of the key must not get lost. */
+#define CONSOL_HOLD_FRAMES 20
+static unsigned consol_hold[3];
+
+static void press_console(unsigned bit)
+{
+    consol_hold[bit] = CONSOL_HOLD_FRAMES;
+}
+
+/* Atari key events go to a queue. Each Atari frame takes a maximum of one
+ * event, so a press and a release in one host frame get to POKEY in two
+ * different frames (ARCHITECTURE section 10, "Keyboard"). */
+#define KEYQ_LEN 64u
+static struct { uint8_t code, down; } keyq[KEYQ_LEN];
+static unsigned keyq_head, keyq_count;
+
+static void key_event(unsigned code, int down)
+{
+    if (keyq_count == KEYQ_LEN)
+        return;
+    keyq[(keyq_head + keyq_count) % KEYQ_LEN].code = (uint8_t)code;
+    keyq[(keyq_head + keyq_count) % KEYQ_LEN].down = (uint8_t)(down != 0);
+    keyq_count++;
+}
+
+/* The input of the previous frame, and Shift, Control and Break as the
+ * key events set them. */
+static sp_frame_in prev_in;
+static uint8_t live_mods;
+
+/* One queued key event goes into the key state of this frame. */
+static void key_frame(sp_frame_in *cur)
+{
+    uint64_t bit;
+    if (keyq_count == 0)
+        return;
+    bit = (uint64_t)1u << (keyq[keyq_head].code & 0x3Fu);
+    if (keyq[keyq_head].down)
+        cur->keys |= bit;
+    else
+        cur->keys &= ~bit;
+    keyq_head = (keyq_head + 1u) % KEYQ_LEN;
+    keyq_count--;
+}
+
+/* Space and Z are fire keys and P is the host pause key. They go to the
+ * Atari keyboard only with Right Alt held. Without this, a Space tap gives
+ * fire and also the Atari Space key, which many games (Joust) use as their
+ * pause key. */
+static int reserved_key(SDL_Scancode s)
+{
+    return s == SDL_SCANCODE_SPACE || s == SDL_SCANCODE_Z || s == SDL_SCANCODE_P;
+}
+
+/* 1 for each scan code whose Atari key is down (the release goes to POKEY
+ * also if Right Alt is released first). */
+static uint8_t atari_down[SDL_SCANCODE_COUNT];
+
+/* Atari 400/800 key codes. HWREF: HRM 5.8 "Key codes", Table 11. */
+static int atari_key(SDL_Scancode s)
+{
+    static const uint8_t letters[26] = {0x3F, 0x15, 0x12, 0x3A, 0x2A, 0x38, 0x3D, 0x39, 0x0D,
+                                        0x01, 0x05, 0x00, 0x25, 0x23, 0x08, 0x0A, 0x2F, 0x28,
+                                        0x3E, 0x2D, 0x0B, 0x10, 0x2E, 0x16, 0x2B, 0x17};
+    static const uint8_t digits[10] = {0x1F, 0x1E, 0x1A, 0x18, 0x1D, 0x1B, 0x33, 0x35, 0x30, 0x32};
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z)
+        return letters[s - SDL_SCANCODE_A];
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0)
+        return digits[s - SDL_SCANCODE_1];
+    switch (s) {
+    case SDL_SCANCODE_SPACE: return 0x21;
+    case SDL_SCANCODE_KP_ENTER: return 0x0C;
+    case SDL_SCANCODE_TAB: return 0x2C;
+    case SDL_SCANCODE_GRAVE: return 0x1C;        /* Esc */
+    case SDL_SCANCODE_BACKSPACE: return 0x34;
+    case SDL_SCANCODE_MINUS: return 0x0E;
+    case SDL_SCANCODE_EQUALS: return 0x0F;
+    case SDL_SCANCODE_SEMICOLON: return 0x02;
+    case SDL_SCANCODE_APOSTROPHE: return 0x06;   /* + */
+    case SDL_SCANCODE_BACKSLASH: return 0x07;    /* * */
+    case SDL_SCANCODE_COMMA: return 0x20;
+    case SDL_SCANCODE_PERIOD: return 0x22;
+    case SDL_SCANCODE_SLASH: return 0x26;
+    case SDL_SCANCODE_LEFTBRACKET: return 0x36;  /* < */
+    case SDL_SCANCODE_RIGHTBRACKET: return 0x37; /* > */
+    case SDL_SCANCODE_CAPSLOCK: return 0x3C;
+    case SDL_SCANCODE_END: return 0x27;          /* inverse video key */
+    default: return -1;
+    }
+}
+
+static void read_input(sally_input *in)
+{
+    const bool *k = SDL_GetKeyboardState(NULL);
+    uint8_t st = 0;
+    unsigned i;
+    memset(in, 0, sizeof *in);
+    if (k[SDL_SCANCODE_UP])
+        st |= 1;
+    if (k[SDL_SCANCODE_DOWN])
+        st |= 2;
+    if (k[SDL_SCANCODE_LEFT])
+        st |= 4;
+    if (k[SDL_SCANCODE_RIGHT])
+        st |= 8;
+    in->trig[0] = (uint8_t)(k[SDL_SCANCODE_LCTRL] ||
+                            (!k[SDL_SCANCODE_RALT] && (k[SDL_SCANCODE_SPACE] || k[SDL_SCANCODE_Z])));
+    in->consol = (uint8_t)((k[SDL_SCANCODE_F2] || k[SDL_SCANCODE_RETURN] ? 1 : 0) | (k[SDL_SCANCODE_F3] ? 2 : 0) |
+                           (k[SDL_SCANCODE_F4] ? 4 : 0));
+    in->reset = (uint8_t)(k[SDL_SCANCODE_F5] ? 1 : 0);
+    for (i = 0; i < 3; i++) {
+        if (consol_hold[i]) {
+            in->consol |= (uint8_t)(1u << i);
+            consol_hold[i]--;
+        }
+    }
+    if (pad != NULL) {
+        Sint16 ax = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        Sint16 ay = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) || ay < -16000)
+            st |= 1;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ay > 16000)
+            st |= 2;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) || ax < -16000)
+            st |= 4;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || ax > 16000)
+            st |= 8;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH))
+            in->trig[0] = 1;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START))
+            in->consol |= 1;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK))
+            in->consol |= 2;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST))
+            in->consol |= 4;
+    }
+    if (joy != NULL) {
+        int nb = SDL_GetNumJoystickButtons(joy), b;
+        Sint16 ax = SDL_GetNumJoystickAxes(joy) >= 2 ? SDL_GetJoystickAxis(joy, 0) : 0;
+        Sint16 ay = SDL_GetNumJoystickAxes(joy) >= 2 ? SDL_GetJoystickAxis(joy, 1) : 0;
+        Uint8 hat = SDL_GetNumJoystickHats(joy) >= 1 ? SDL_GetJoystickHat(joy, 0) : SDL_HAT_CENTERED;
+        if ((hat & SDL_HAT_UP) || ay < -16000)
+            st |= 1;
+        if ((hat & SDL_HAT_DOWN) || ay > 16000)
+            st |= 2;
+        if ((hat & SDL_HAT_LEFT) || ax < -16000)
+            st |= 4;
+        if ((hat & SDL_HAT_RIGHT) || ax > 16000)
+            st |= 8;
+        for (b = 0; b < nb; b++) {
+            if (SDL_GetJoystickButton(joy, b))
+                in->trig[0] = 1;
+        }
+    }
+    /* Up and down (or left and right) together are not possible on a stick. */
+    if ((st & 3u) == 3u)
+        st &= (uint8_t)~3u;
+    if ((st & 12u) == 12u)
+        st &= (uint8_t)~12u;
+    in->stick[0] = st;
+}
+
+/* ---- Picture ---------------------------------------------------------------- */
+
+enum { SCALE_ASPECT, SCALE_SQUARE, SCALE_FILL, SCALE_MODES };
+static const char *const scale_names[SCALE_MODES] = {"integer, correct aspect", "integer, square pixels",
+                                                     "fill the window, correct aspect"};
+static uint32_t pixels[VIEW_W * VIEW_H];
+
+/* The destination rectangle of the picture in the output (FR-60). In the
+ * integer modes the height is a whole multiple of 240 lines. */
+static SDL_FRect dest_rect(int out_w, int out_h, int mode, double aspect)
+{
+    SDL_FRect r;
+    double w, h;
+    int k = out_h / VIEW_H;
+    if (mode == SCALE_FILL || k < 1) {
+        h = (double)out_h;
+        w = h * VIEW_W * aspect / VIEW_H;
+        if (w > out_w) {
+            w = (double)out_w;
+            h = w * VIEW_H / (VIEW_W * aspect);
+        }
+    } else {
+        double px = mode == SCALE_SQUARE ? 1.0 : aspect;
+        while (k > 1 && VIEW_W * px * k > out_w)
+            k--;
+        h = (double)(VIEW_H * k);
+        w = floor(VIEW_W * px * k + 0.5);
+        if (w > out_w)
+            w = (double)out_w;
+    }
+    r.w = (float)w;
+    r.h = (float)h;
+    r.x = (float)floor((out_w - w) / 2.0);
+    r.y = (float)floor((out_h - h) / 2.0);
+    return r;
+}
+
+/* CRT-style scan lines (FR-61): a dark band at the bottom of each line.
+ * It changes only the output picture, not the machine. */
+static void draw_scanlines(SDL_Renderer *ren, SDL_FRect r)
+{
+    static SDL_FRect bands[VIEW_H];
+    float line_h = r.h / VIEW_H;
+    unsigned i;
+    if (line_h < 2.0f)
+        return;
+    for (i = 0; i < VIEW_H; i++) {
+        bands[i].x = r.x;
+        bands[i].w = r.w;
+        bands[i].h = line_h * 0.4f;
+        bands[i].y = r.y + line_h * (float)i + line_h - bands[i].h;
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 110);
+    SDL_RenderFillRects(ren, bands, VIEW_H);
+}
+
+/* ---- Main loop ------------------------------------------------------------ */
+
+static double cpu_hz;
+
+static const sp_host *host;
+
+static int start_machine(sally_machine *m)
+{
+    alog.steps = steps;
+    alog.cap = sizeof steps / sizeof steps[0];
+    alog.count = 0;
+    alog.lost = 0;
+    m->pokey.audio = &alog;
+    if (host->power_on(host->ctx, m) != 0)
+        return -1;
+    sp_audio_reset(&aud, cpu_hz, AUDIO_RATE, m->bus.cycle);
+    memset(consol_hold, 0, sizeof consol_hold);
+    keyq_head = keyq_count = 0;
+    sp_input_from_machine(&prev_in, m);
+    live_mods = prev_in.mods;
+    return 0;
+}
+
+static void show_help(SDL_Window *win, const char *title, int audio_on, int crt_on, int scale)
+{
+    char text[4096];
+    snprintf(text, sizeof text,
+             "%s\n\n"
+             "Arrows: joystick. Left Ctrl, Space or Z: fire.\n"
+             "F2 or Enter: START. F3: SELECT. F4: OPTION. F5: Atari Reset key.\n"
+             "Letters, digits and punctuation: Atari keys. Shift: Shift. Right Ctrl: Control.\n"
+             "Right Alt + Space, Z or P: the Atari Space, Z or P key.\n"
+             "Pause: Break. `: Atari Esc. Keypad Enter: Atari Return. End: inverse video key.\n"
+             "Gamepad: D-pad or left stick, A fire, Start START, Back SELECT, X OPTION.\n"
+             "Other joystick: stick or hat, each button fire.\n\n"
+             "F1: this help. %sP: pause. Esc: quit.\n"
+             "F6: audio stage 1 (now %s). F7: CRT scan lines (now %s).\n"
+             "F8: scale mode (now %s). F11 or Alt+Enter: full screen.",
+             host->help, host->allow_restart ? "F9: cold restart. " : "", audio_on ? "on" : "off",
+             crt_on ? "on" : "off", scale_names[scale]);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, title, text, win);
+}
+
+int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_loss, const sp_host *h)
+{
+    SDL_Window *win = NULL;
+    SDL_Renderer *ren = NULL;
+    SDL_Texture *tex = NULL;
+    SDL_AudioStream *audio = NULL;
+    SDL_AudioSpec spec;
+    uint64_t next_ns, frame_ns = h->pal ? PAL_FRAME_NS : NTSC_FRAME_NS;
+    double aspect = h->pal ? PAL_ASPECT : NTSC_ASPECT;
+    unsigned long frames_done = 0;
+    int running = 1, focused = 1, paused = 0, rc = 0;
+    int audio_stage1 = 1, crt = 0, scale = SCALE_ASPECT;
+    bool fullscreen = false;
+    char win_title[256];
+
+    host = h;
+    cpu_hz = h->pal ? PAL_CPU_HZ : NTSC_CPU_HZ;
+    snprintf(win_title, sizeof win_title, "%s - SallyPort (F1: help)", title);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, SDL_GetError(), NULL);
+        return 1;
+    }
+    if (!SDL_CreateWindowAndRenderer(win_title, (int)(VIEW_W * aspect * 3 + 0.5), VIEW_H * 3, SDL_WINDOW_RESIZABLE,
+                                     &win, &ren)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, SDL_GetError(), NULL);
+        SDL_Quit();
+        return 1;
+    }
+    SDL_SetRenderVSync(ren, 1);
+    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, VIEW_W, VIEW_H);
+    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_PIXELART);
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = 1;
+    spec.freq = AUDIO_RATE;
+    audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (audio != NULL)
+        SDL_ResumeAudioStreamDevice(audio);
+    make_palette(h->pal);
+    if (start_machine(m) != 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, "power-on failed", win);
+        running = 0;
+        rc = 1;
+    }
+
+    next_ns = SDL_GetTicksNS();
+    while (running) {
+        SDL_Event e;
+        uint64_t now;
+        while (SDL_PollEvent(&e)) {
+            switch (e.type) {
+            case SDL_EVENT_QUIT:
+                running = 0;
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                focused = 0;
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                focused = 1;
+                next_ns = SDL_GetTicksNS();
+                break;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_KEY_UP: {
+                SDL_Scancode s = e.key.scancode;
+                int down = e.type == SDL_EVENT_KEY_DOWN;
+                int ralt = (e.key.mod & SDL_KMOD_RALT) != 0;
+                int code = atari_key(s);
+                if (code >= 0 && !e.key.repeat && (unsigned)s < SDL_SCANCODE_COUNT) {
+                    if (down && (!reserved_key(s) || ralt)) {
+                        key_event((unsigned)code, 1);
+                        atari_down[s] = 1;
+                    } else if (!down && atari_down[s]) {
+                        key_event((unsigned)code, 0);
+                        atari_down[s] = 0;
+                    }
+                }
+                /* Shift, Control and Break go to POKEY at the start of the
+                 * next frame, with the rest of the input (sp_input_apply). */
+                if (s == SDL_SCANCODE_LSHIFT || s == SDL_SCANCODE_RSHIFT)
+                    live_mods = (uint8_t)(down ? (live_mods | SP_MOD_SHIFT) : (live_mods & ~SP_MOD_SHIFT));
+                else if (s == SDL_SCANCODE_RCTRL)
+                    live_mods = (uint8_t)(down ? (live_mods | SP_MOD_CTRL) : (live_mods & ~SP_MOD_CTRL));
+                else if (s == SDL_SCANCODE_PAUSE)
+                    live_mods = (uint8_t)(down ? (live_mods | SP_MOD_BREAK) : (live_mods & ~SP_MOD_BREAK));
+                if (!down || e.key.repeat)
+                    break;
+                if (s == SDL_SCANCODE_ESCAPE) {
+                    running = 0;
+                } else if (s == SDL_SCANCODE_F11 || (s == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
+                    fullscreen = !fullscreen;
+                    SDL_SetWindowFullscreen(win, fullscreen);
+                } else if (s == SDL_SCANCODE_F2 || s == SDL_SCANCODE_RETURN) {
+                    press_console(0);
+                } else if (s == SDL_SCANCODE_F3) {
+                    press_console(1);
+                } else if (s == SDL_SCANCODE_F4) {
+                    press_console(2);
+                } else if (s == SDL_SCANCODE_F9 && h->allow_restart) {
+                    start_machine(m);
+                } else if (s == SDL_SCANCODE_F6) {
+                    audio_stage1 = !audio_stage1;
+                } else if (s == SDL_SCANCODE_F7) {
+                    crt = !crt;
+                } else if (s == SDL_SCANCODE_F8) {
+                    scale = (scale + 1) % SCALE_MODES;
+                } else if (s == SDL_SCANCODE_P && !ralt) {
+                    paused = !paused;
+                    next_ns = SDL_GetTicksNS();
+                } else if (s == SDL_SCANCODE_F1) {
+                    show_help(win, title, audio_stage1, crt, scale);
+                    next_ns = SDL_GetTicksNS();
+                }
+                break;
+            }
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START)
+                    press_console(0);
+                else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
+                    press_console(1);
+                else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST)
+                    press_console(2);
+                break;
+            case SDL_EVENT_GAMEPAD_ADDED:
+                if (pad == NULL)
+                    pad = SDL_OpenGamepad(e.gdevice.which);
+                break;
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                if (pad != NULL && SDL_GetGamepadID(pad) == e.gdevice.which) {
+                    SDL_CloseGamepad(pad);
+                    pad = NULL;
+                }
+                break;
+            case SDL_EVENT_JOYSTICK_ADDED:
+                /* A gamepad also sends this event; it uses the gamepad path. */
+                if (joy == NULL && !SDL_IsGamepad(e.jdevice.which))
+                    joy = SDL_OpenJoystick(e.jdevice.which);
+                break;
+            case SDL_EVENT_JOYSTICK_REMOVED:
+                if (joy != NULL && SDL_GetJoystickID(joy) == e.jdevice.which) {
+                    SDL_CloseJoystick(joy);
+                    joy = NULL;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (!running)
+            break;
+        if (paused || (!focused && pause_on_focus_loss)) {
+            /* A pause stops the Atari frame clock (FR-55). */
+            SDL_Delay(20);
+            continue;
+        }
+
+        now = SDL_GetTicksNS();
+        if (now + 2000000ull < next_ns) {
+            SDL_DelayNS(next_ns - now - 1000000ull);
+            continue;
+        }
+        if (now > next_ns + 5 * frame_ns)
+            next_ns = now; /* far behind: do not run fast to catch up */
+        next_ns += frame_ns;
+
+        {
+            sp_frame_in cur;
+            size_t n;
+            memset(&cur, 0, sizeof cur);
+            read_input(&cur.in);
+            cur.keys = prev_in.keys;
+            key_frame(&cur);
+            cur.mods = live_mods;
+            if (h->frame_input != NULL)
+                h->frame_input(h->ctx, m, &cur);
+            sp_input_apply(m, &prev_in, &cur);
+            if (h->run_frame(h->ctx, m) != 0) {
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, h->error(h->ctx), win);
+                rc = 3;
+                break;
+            }
+            if (h->max_frames != 0 && ++frames_done >= h->max_frames)
+                running = 0;
+            n = sp_audio_render(&aud, &alog, m->bus.cycle, audio_stage1, samples,
+                                sizeof samples / sizeof samples[0]);
+            alog.count = 0;
+            alog.lost = 0;
+            /* Keep at most about 100 ms of sound in the queue. */
+            if (audio != NULL && SDL_GetAudioStreamQueued(audio) < AUDIO_RATE / 10 * 2)
+                SDL_PutAudioStreamData(audio, samples, (int)(n * 2u));
+        }
+        {
+            unsigned r, c;
+            int out_w = 0, out_h = 0;
+            SDL_FRect dst;
+            for (r = 0; r < VIEW_H; r++)
+                for (c = 0; c < VIEW_W; c++)
+                    pixels[r * VIEW_W + c] = palette[m->gtia.fb[r][VIEW_COL0 + c]];
+            SDL_UpdateTexture(tex, NULL, pixels, VIEW_W * 4);
+            SDL_GetCurrentRenderOutputSize(ren, &out_w, &out_h);
+            dst = dest_rect(out_w, out_h, scale, aspect);
+            SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+            SDL_RenderClear(ren);
+            SDL_RenderTexture(ren, tex, NULL, &dst);
+            if (crt)
+                draw_scanlines(ren, dst);
+            SDL_RenderPresent(ren);
+        }
+    }
+
+    if (pad != NULL)
+        SDL_CloseGamepad(pad);
+    if (joy != NULL)
+        SDL_CloseJoystick(joy);
+    if (audio != NULL)
+        SDL_DestroyAudioStream(audio);
+    SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return rc;
+}

@@ -1,0 +1,2528 @@
+/*
+ * sallyport.c - the SallyPort port tool (v0.2): standard 8K and 16K
+ * cartridges, and XEX files with a direct load (FR-11, FR-33) that put
+ * all segments in RAM (ARCHITECTURE sections 6, 7, 11 and 16).
+ *
+ *   sallyport port IMAGE [--out FILE] [--target windows|linux] [--os FILE]
+ *                  [--pal] [--rec FILE]... [--frames N] [--random-runs K]
+ *                  [--seed S] [--no-rom-scan] [--no-verify]
+ *
+ * 1. Capture (FR-40, FR-46): the development emulator (libsally plus the
+ *    interpreter, in this tool only) runs the image: attract mode, a
+ *    scripted run, each input recording and K runs with seeded random input.
+ *    The tool records each instruction that the CPU runs (address, opcode,
+ *    execution count, first frame), each write to a code byte and each
+ *    indirect target (RTS, RTI, JMP (a), interrupts).
+ * 2. ROM code cannot change, so the tool also follows the static control
+ *    flow (branches, JMP and JSR targets) from each captured ROM address,
+ *    and (ROM scan, the default) translates an instruction at each other
+ *    ROM address. Then only RAM code can be missed. For a XEX file, the
+ *    RAM scan translates an instruction at each other RAM address of the
+ *    pages with code, from the RAM at the end of the attract run. The
+ *    opcode guard of RAM code makes this safe.
+ * 3. Translation (FR-41, FR-42): C for each captured instruction, from the
+ *    micro-op definition (cpu_ops.h), the same text that the interpreter
+ *    expands. Each translated instruction does the same bus cycles.
+ * 4. zig cc compiles the generated C with the runtime, libsally and SDL3
+ *    into one executable. The interpreter is never on that link line (AR-07).
+ * 5. Co-simulation (TC-04): the verify mode of the executable must give the
+ *    same frame, memory and audio hashes as the development emulator for
+ *    each capture run and for one more seeded recording.
+ * 6. The port report (FR-03): <out>.report.txt and <out>.report.json.
+ *
+ * Work files go into <out>.work/: the generated C, the compiler response
+ * file, the random input recordings and the capture data (DR-03).
+ *
+ * Images are untrusted. No string from an image goes into a path, a
+ * compiler argument or the generated code: the images go into the
+ * generated C as numbers only.
+ */
+#ifndef _WIN32
+/* popen, pclose, realpath (XSI in glibc 2.28) and PATH_MAX; -std=c17
+ * hides them. */
+#define _XOPEN_SOURCE 700
+#endif
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define SP_MKDIR(p) _mkdir(p)
+#define SP_POPEN _popen
+#define SP_PCLOSE _pclose
+#else
+#include <limits.h>
+#include <sys/stat.h>
+#define SP_MKDIR(p) mkdir((p), 0777)
+#define SP_POPEN popen
+#define SP_PCLOSE pclose
+#endif
+
+#include "cpu_interp.h"
+#include "cpu_ops.h"
+#include "machine.h"
+#include "media.h"
+#include "sp_sha256.h"
+#include "sp_xex.h"
+#include "batch.h"
+#include "sally.h"
+#include "capdb.h"
+#include "rec.h"
+#include "report.h"
+#include "sp_input.h"
+#include "sp_platform.h"
+#include "state.h"
+
+#include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED /* the tool has its own main */
+#include <SDL3/SDL_main.h>
+
+#ifndef SP_ZIG_EXE
+#error "SP_ZIG_EXE must be set by the build"
+#endif
+
+#define MAX_RUNS 24u
+#define PATH_CAP 1024u
+#define FNV_INIT 0xcbf29ce484222325ull
+#define BLOCK_MAX 64u
+
+/* The pinned AltirraOS images (third_party/manifest.toml, rom.altirraos_800
+ * and rom.altirraos_xl). */
+#define OS_PINNED_SHA256 "1bbb1d3f72017654725fc71ad6aa8ffd786637541fd49ddda3c32f7ada73db18"
+#define OS_PINNED_NAME "AltirraOS 800 (kernel 3.11)"
+#define OS_DEFAULT_PATH SP_SRC_DIR "/third_party/cache/roms_from_atari800/altirraos_800.rom"
+#define OS_XL_PINNED_SHA256 "9de5a313fe3946f04fe236a8d3ceacb471fbed4ec5fc5db009732e1169946ccf"
+#define OS_XL_PINNED_NAME "AltirraOS XL (kernel 3.11)"
+#define OS_XL_DEFAULT_PATH SP_SRC_DIR "/third_party/cache/roms_from_atari800/altirraos_xl.rom"
+
+/* ---- Messages ----------------------------------------------------------- */
+
+#define MAX_WARN 32u
+static char warnings[MAX_WARN][256];
+static unsigned nwarn;
+
+static void warn(const char *text)
+{
+    printf("warning: %s\n", text);
+    if (nwarn < MAX_WARN) {
+        snprintf(warnings[nwarn], sizeof warnings[nwarn], "%s", text);
+        nwarn++;
+    }
+}
+
+/* ---- Images ---------------------------------------------------------------- */
+
+/* The machine model (FR-25b, FR-06): 0 the 800 48K, 1 the XL/XE 64K. */
+static int machine_xl;
+static char machine_why[96];
+static const char *machine_arg; /* --machine 800|xl, or NULL */
+static uint8_t os_img[SALLY_OS_XL_LEN];
+static size_t os_len;
+static char os_sha[65];
+static sally_cart cart;
+static char image_sha[65];
+static uint8_t img_buf[SALLY_QUOTA_CART > SALLY_QUOTA_XEX ? SALLY_QUOTA_CART : SALLY_QUOTA_XEX];
+static size_t img_len;
+static int is_xex;
+static sally_xex xex;
+static sp_xex_seg xseg[SALLY_XEX_MAX_SEGS];
+
+static const char *os_pinned_sha(void)
+{
+    return machine_xl ? OS_XL_PINNED_SHA256 : OS_PINNED_SHA256;
+}
+
+static const char *os_pinned_name(void)
+{
+    return machine_xl ? OS_XL_PINNED_NAME : OS_PINNED_NAME;
+}
+
+static const char *os_default_path(void)
+{
+    return machine_xl ? OS_XL_DEFAULT_PATH : OS_DEFAULT_PATH;
+}
+
+/* The OS image of the selected machine: 10240 bytes (800) or 16384 (XL). */
+static int load_os(const char *path)
+{
+    size_t len = 0, want = machine_xl ? SALLY_OS_XL_LEN : SALLY_OS_800_LEN;
+    sally_media_err e = sally_media_read_file(path, os_img, sizeof os_img, sizeof os_img, &len);
+    if (e != SALLY_MEDIA_OK || len != want) {
+        fprintf(stderr, "sallyport: OS image %s: %s\n", path,
+                e != SALLY_MEDIA_OK ? sally_media_error(e)
+                : machine_xl     ? "not 16384 bytes (the XL machine needs an XL OS image)"
+                                 : "not 10240 bytes (the 800 machine needs an 800 OS image)");
+        return -1;
+    }
+    os_len = len;
+    sp_sha256_hex(os_img, os_len, os_sha);
+    return 0;
+}
+
+/* Power-on of the selected machine with the image of this port. */
+static int machine_on(sally_machine *mm, int pal, sally_cpu_fn reset_fn)
+{
+    const uint8_t *cd = is_xex ? NULL : cart.data;
+    size_t cl = is_xex ? 0 : cart.len;
+    if (machine_xl)
+        return sally_machine_power_on_xl(mm, os_img, os_len, NULL, 0, cd, cl, pal, reset_fn);
+    return sally_machine_power_on(mm, os_img, os_len, cd, cl, pal, reset_fn);
+}
+
+/* The end of the RAM hash (TC-04 and harness/sp_run): the XL hashes all 64K
+ * (the RAM below the ROMs too). */
+static unsigned ram_top(void)
+{
+    if (machine_xl)
+        return 0x10000u;
+    return is_xex ? 0xC000u : cart.len == 16384u ? 0x8000u : 0xA000u;
+}
+
+static int xl_bank_page(unsigned p);
+
+/* The number of instructions of the XL ROM side (emit_xl_rom_page). */
+static unsigned xl_rom_count(void)
+{
+    unsigned p, n = 0;
+    for (p = 0; p < 256u; p++)
+        if (xl_bank_page(p))
+            n += 256u;
+    return n;
+}
+
+/* XL pages that are ROM or RAM as port B selects (HRM 2.6): the self-test
+ * ROM $5000-$57FF and the OS ROM $C000-$CFFF and $D800-$FFFF. The tool
+ * translates the ROM side from the OS image, and the capture gives the
+ * RAM side. No BASIC image is mapped, so $A000-$BFFF is RAM or the
+ * cartridge. */
+static int xl_bank_page(unsigned p)
+{
+    return machine_xl && ((p >= 0x50u && p <= 0x57u) || (p >= 0xC0u && p <= 0xCFu) || p >= 0xD8u);
+}
+
+/* The byte of the ROM side of an XL bank page. */
+static uint8_t xl_rom_byte(unsigned a)
+{
+    if (a >= 0x5000u && a < 0x5800u)
+        return os_img[0x1000u + (a - 0x5000u)];
+    return os_img[a - 0xC000u];
+}
+
+/* Format detection from the content (FR-02), then the parser.
+ * select_machine then checks the segments against the selected machine. */
+static int load_image(const char *path)
+{
+    sally_media_err e = sally_media_read_file(path, img_buf, sizeof img_buf, sizeof img_buf, &img_len);
+    sally_media_format fmt = e == SALLY_MEDIA_OK ? sally_media_detect(img_buf, img_len) : SALLY_FMT_UNKNOWN;
+    unsigned i;
+    if (e == SALLY_MEDIA_OK && (fmt == SALLY_FMT_ATR || fmt == SALLY_FMT_CAS)) {
+        fprintf(stderr, "sallyport: image %s: %s images are not supported at v0.2 (cartridges and XEX only)\n", path,
+                fmt == SALLY_FMT_ATR ? "ATR" : "CAS");
+        return -1;
+    }
+    if (e == SALLY_MEDIA_OK && fmt == SALLY_FMT_XEX) {
+        is_xex = 1;
+        e = sally_xex_parse(img_buf, img_len, &xex);
+    } else if (e == SALLY_MEDIA_OK) {
+        e = sally_cart_parse(img_buf, img_len, &cart);
+    }
+    if (e != SALLY_MEDIA_OK) {
+        fprintf(stderr, "sallyport: image %s: %s\n", path, sally_media_error(e));
+        return -1;
+    }
+    for (i = 0; is_xex && i < xex.nseg; i++) {
+        xseg[i].start = xex.seg[i].start;
+        xseg[i].end = xex.seg[i].end;
+        xseg[i].offset = xex.seg[i].offset;
+    }
+    sp_sha256_hex(img_buf, img_len, image_sha);
+    return 0;
+}
+
+/* ---- Input recordings (DR-02, harness/sp_common.h format) ------------------ */
+
+/* Input recordings: media/rec.c (DR-02, untrusted input). */
+static char rec_text[SALLY_QUOTA_REC];
+
+static int load_rec(const char *path, sally_rec *r)
+{
+    size_t n = 0;
+    unsigned long line = 0;
+    sally_media_err e = sally_media_read_file(path, (uint8_t *)rec_text, sizeof rec_text, sizeof rec_text, &n);
+    if (e == SALLY_MEDIA_OK)
+        e = sally_rec_parse(rec_text, n, r, &line);
+    if (e != SALLY_MEDIA_OK) {
+        if (line)
+            fprintf(stderr, "sallyport: recording %s: line %lu is not correct\n", path, line);
+        else
+            fprintf(stderr, "sallyport: recording %s: %s\n", path, sally_media_error(e));
+        return -1;
+    }
+    return 0;
+}
+
+static uint32_t lcg(uint32_t *s)
+{
+    *s = *s * 1664525u + 1013904223u;
+    return *s >> 8;
+}
+
+/* Writes a generated input recording.
+ *   kind 0, scripted (FR-46): START, then joystick sweeps in the 8
+ *   directions, with and without fire, and START again each 2400 frames.
+ *   kind 1, seeded random: a new joystick value about every 8 frames, fire
+ *   about half of the time, START at frames 30 to 59 and each 2400 frames. */
+static int write_rec(const char *path, int kind, uint32_t seed, unsigned long start, unsigned long frames)
+{
+    static const uint8_t dirs[9] = {0, 1, 2, 4, 8, 5, 6, 9, 10};
+    FILE *f = fopen(path, "w");
+    unsigned long fr;
+    unsigned prev = 0xFFFFu;
+    uint8_t st = 0, tr = 0;
+    if (f == NULL) {
+        fprintf(stderr, "sallyport: cannot write %s\n", path);
+        return -1;
+    }
+    fprintf(f, "# SallyPort input recording (harness/sp_common.h): frame stick0 trig0 consol\n");
+    fprintf(f, "# made by sallyport port: %s, seed %u\n", kind ? "seeded random input" : "scripted input", seed);
+    for (fr = start; fr < start + frames; fr++) {
+        uint8_t co = (uint8_t)((fr >= 30 && fr < 60) || (fr % 2400u >= 1800u && fr % 2400u < 1830u) ? 1 : 0);
+        unsigned cur;
+        if (kind) {
+            if (fr % 8u == 0) {
+                st = dirs[lcg(&seed) % 9u];
+                tr = (uint8_t)(lcg(&seed) & 1u);
+            }
+        } else {
+            unsigned long step = fr / 60u;
+            st = dirs[1u + step % 8u];
+            tr = (uint8_t)((step / 8u) & 1u);
+        }
+        cur = (unsigned)st | ((unsigned)tr << 4) | ((unsigned)co << 5);
+        if (cur != prev)
+            fprintf(f, "%lu %X %u %X\n", fr, st, tr, co);
+        prev = cur;
+    }
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+/* ---- Capture --------------------------------------------------------------- */
+
+enum { IND_RTS = 1, IND_RTI = 2, IND_JMPI = 4, IND_INT = 8 };
+
+static sally_machine m;
+static uint8_t seen[65536];       /* 1: captured by a run, 2: ROM flow, 3: ROM scan */
+static uint8_t opcode[65536];     /* the opcode at the first capture */
+static uint8_t conflict[65536];   /* RAM: a different opcode at a later capture */
+static uint32_t exec_count[65536];
+static uint32_t first_frame[65536]; /* frame + 1 of the first capture, 0: none */
+static uint8_t entered[65536];    /* reached by a non-sequential transfer */
+static uint8_t codebyte[65536];   /* a byte of a captured instruction */
+static uint8_t code_written[65536];
+static uint8_t indirect[65536];   /* IND_* kinds that reached this address */
+static unsigned long io_steps;    /* CPU steps at an I/O address (not translated) */
+static uint32_t cur_frame;
+static sally_bus_cycle tbuf[64];
+
+static int peek(const sally_bus *b, uint16_t a, uint8_t *v)
+{
+    unsigned p = a >> 8;
+    if (b->page_kind[p] == SALLY_PAGE_ROM) {
+        *v = b->page_rom[p][a & 0xFFu];
+        return 1;
+    }
+    if (b->page_kind[p] == SALLY_PAGE_RAM) {
+        *v = b->ram[a];
+        return 0;
+    }
+    return -1;
+}
+
+/* Instruction length of each NMOS 6502 opcode (documented and undocumented). */
+static unsigned op_len(uint8_t op)
+{
+    switch (op & 0x0Fu) {
+    case 0x0:
+        if (op == 0x20)
+            return 3;
+        if (op == 0x00 || op == 0x40 || op == 0x60)
+            return 1;
+        return 2; /* branches, NOP #, LDY #, CPY #, CPX # */
+    case 0x2:
+        return (op == 0x82 || op == 0xA2 || op == 0xC2 || op == 0xE2) ? 2 : 1;
+    case 0x1: case 0x3: case 0x4: case 0x5: case 0x6: case 0x7:
+        return 2;
+    case 0x8: case 0xA:
+        return 1;
+    case 0x9: case 0xB:
+        return (op & 0x10u) ? 3 : 2;
+    default:
+        return 3;
+    }
+}
+
+static int is_kil(uint8_t op)
+{
+    return (op & 0x0Fu) == 0x02 && op != 0x82 && op != 0xA2 && op != 0xC2 && op != 0xE2;
+}
+
+static int is_branch(uint8_t op)
+{
+    return (op & 0x1Fu) == 0x10;
+}
+
+/* 1 if control does not go on to the next instruction. */
+static int ends_flow(uint8_t op)
+{
+    return op == 0x00 || op == 0x40 || op == 0x60 || op == 0x4C || op == 0x6C || is_kil(op);
+}
+
+static void capture_step(sally_cpu *c, sally_bus *b)
+{
+    uint16_t pc0 = c->pc;
+    uint8_t s0 = c->s, op0 = 0;
+    int k = -1;
+    size_t i, n;
+    if (!c->halted) {
+        k = peek(b, pc0, &op0);
+        if (k < 0) {
+            io_steps++;
+        } else if (k == 1 && xl_bank_page(pc0 >> 8u)) {
+            /* The ROM side of an XL bank page: translated from the OS image. */
+        } else {
+            unsigned j;
+            if (!seen[pc0]) {
+                seen[pc0] = 1;
+                opcode[pc0] = op0;
+                first_frame[pc0] = cur_frame + 1u;
+            } else if (opcode[pc0] != op0) {
+                conflict[pc0] = 1;
+            }
+            if (exec_count[pc0] != 0xFFFFFFFFu)
+                exec_count[pc0]++;
+            for (j = 0; j < op_len(op0); j++)
+                codebyte[(uint16_t)(pc0 + j)] = 1;
+        }
+    }
+    b->trace_len = 0;
+    sally_cpu_step(c, b);
+    n = b->trace_len < b->trace_cap ? b->trace_len : b->trace_cap;
+    for (i = 0; i < n; i++)
+        if (tbuf[i].write && codebyte[tbuf[i].addr] && b->page_kind[tbuf[i].addr >> 8] == SALLY_PAGE_RAM)
+            code_written[tbuf[i].addr] = 1;
+    if (k < 0)
+        return;
+    if ((uint8_t)(s0 - c->s) == 3u && op0 != 0x20) {
+        indirect[c->pc] |= IND_INT; /* IRQ, NMI or BRK */
+        entered[c->pc] = 1;
+    } else if (c->pc != (uint16_t)(pc0 + op_len(op0))) {
+        entered[c->pc] = 1;
+        if (op0 == 0x60)
+            indirect[c->pc] |= IND_RTS;
+        else if (op0 == 0x40)
+            indirect[c->pc] |= IND_RTI;
+        else if (op0 == 0x6C)
+            indirect[c->pc] |= IND_JMPI;
+    }
+}
+
+static void capture_reset(sally_cpu *c, sally_bus *b)
+{
+    sally_cpu_reset(c, b);
+}
+
+/* One CPU step with the XEX loader trap. The trap runs at the same point
+ * as in the dispatcher of the translated code: after the WSYNC repoll and
+ * the interrupt checks, before the opcode fetch. */
+static int capturing;
+
+static void run_step(sally_cpu *c, sally_bus *b)
+{
+    if (!c->halted && (sp_xex_state.state == SP_XEX_BOOT || sp_xex_state.state == SP_XEX_INIT)) {
+        SP_REPOLL;
+        if (!c->nmi_pend && !c->irq_pend && sp_xex_at(&sp_xex_state, c->pc)) {
+            sp_xex_trap(&sp_xex_state, c, b);
+            if (capturing)
+                entered[c->pc] = 1;
+            return;
+        }
+    }
+    if (capturing)
+        capture_step(c, b);
+    else
+        sally_cpu_step(c, b);
+}
+
+static uint64_t fnv(uint64_t h, const void *data, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 0x100000001b3ull;
+    }
+    return h;
+}
+
+/* One run of the development emulator. With capture on, it records the
+ * code. It always computes the hashes of harness/sp_run (frame hash over
+ * columns 24-359, RAM hash to the RAM top, audio log hash). */
+static sally_audio_step steps[65536];
+static sally_audio_log alog;
+
+/* The missed-code report of --resume-capture (FR-48), and its path. */
+static uint8_t rep_buf[SALLY_QUOTA_REPORT];
+static sally_report resume_rep;
+static int have_resume;
+static char resume_path[PATH_CAP];
+
+static sp_frame_in prev_in;
+
+static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned long frames, uint64_t *all_out,
+                      uint64_t *audio_out)
+{
+    unsigned long f, f_first = 0;
+    uint64_t all = FNV_INIT, audio = FNV_INIT;
+    unsigned top = ram_top();
+    alog.steps = steps;
+    alog.cap = sizeof steps / sizeof steps[0];
+    alog.count = 0;
+    alog.lost = 0;
+    m.pokey.audio = &alog;
+    if (machine_on(&m, pal, capture_reset) != 0) {
+        fprintf(stderr, "sallyport: power-on failed\n");
+        return -1;
+    }
+    sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    if (resume) {
+        const char *err = "";
+        if (sally_state_load(&m, resume_rep.snap, resume_rep.snap_len, &err) != 0) {
+            fprintf(stderr, "sallyport: the snapshot of the report does not load: %s\n", err);
+            return -1;
+        }
+        sp_xex_state.state = resume_rep.xex_state;
+        sp_xex_state.next = resume_rep.xex_next;
+        sp_xex_state.run_set = resume_rep.xex_run_set;
+        f_first = (unsigned long)resume_rep.frame;
+    }
+    capturing = capture;
+    if (capture) {
+        m.bus.trace = tbuf;
+        m.bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
+    }
+    sp_input_from_machine(&prev_in, &m);
+    for (f = f_first; f < f_first + frames; f++) {
+        sally_rec_state st;
+        sp_frame_in cur;
+        uint64_t hf = FNV_INIT, hr;
+        size_t k;
+        unsigned row;
+        cur_frame = (uint32_t)f;
+        sally_rec_at(r, (uint32_t)f, &st);
+        sp_input_from_rec(&st, &cur);
+        sp_input_apply(&m, &prev_in, &cur);
+        sally_machine_run_frame(&m, run_step);
+        for (k = 0; k < alog.count; k++) {
+            audio = fnv(audio, &steps[k].cycle, sizeof steps[k].cycle);
+            audio = fnv(audio, &steps[k].level, 1);
+        }
+        if (alog.lost) {
+            fprintf(stderr, "sallyport: audio log overflow\n");
+            return -1;
+        }
+        alog.count = 0;
+        for (row = 0; row < SALLY_FB_H; row++)
+            hf = fnv(hf, &m.gtia.fb[row][24], 336);
+        hr = fnv(FNV_INIT, m.bus.ram, top);
+        all = fnv(all, &hf, sizeof hf);
+        all = fnv(all, &hr, sizeof hr);
+    }
+    m.bus.trace = NULL;
+    *all_out = all;
+    *audio_out = audio;
+    return 0;
+}
+
+/* ---- Machine selection (FR-25b, FR-06) ---------------------------------- */
+
+/* The settings probe of a XEX title. The interpreter runs the title with
+ * no input on each model, from power-on:
+ *   the 800 48K: the CPU gets to $C000-$CFFF (no memory there on the 800),
+ *     or the CPU stops (KIL);
+ *   the XL 64K: the CPU runs code from the RAM below the OS ROM
+ *     ($C000-$CFFF or $D800-$FFFF with port B bit 0 = 0), or stops (KIL).
+ * The XL is selected if the title runs code below the OS ROM on the XL and
+ * does not stop there, or if the 800 run fails and the XL run does not
+ * stop. Else the 800 (the model of the v0.2 ports). A port B write alone
+ * does not select the XL: many 800 titles write port B for joystick ports
+ * 3 and 4. */
+#define PROBE_FRAMES 1200ul
+static unsigned probe_hit;
+static int probe_on_xl;
+
+enum { PROBE_C000 = 1, PROBE_KIL = 2, PROBE_UNDER_OS = 4 };
+
+static void probe_step(sally_cpu *c, sally_bus *b)
+{
+    unsigned p = c->pc >> 8;
+    if (probe_on_xl && !c->halted && b->page_kind[p] == SALLY_PAGE_RAM && (p >= 0xD8u || (p >= 0xC0u && p <= 0xCFu)))
+        probe_hit |= PROBE_UNDER_OS;
+    run_step(c, b);
+    if (c->halted)
+        probe_hit |= PROBE_KIL;
+    if (!probe_on_xl && (c->pc & 0xF000u) == 0xC000u) {
+        probe_hit |= PROBE_C000;
+    }
+}
+
+static int probe_run(int xl, unsigned *hit)
+{
+    unsigned long f;
+    int save_xl = machine_xl;
+    static uint8_t save_os[SALLY_OS_XL_LEN];
+    size_t save_len = os_len;
+    char save_sha[65];
+    int r = 0;
+    memcpy(save_os, os_img, sizeof save_os);
+    memcpy(save_sha, os_sha, sizeof save_sha);
+    machine_xl = xl;
+    if (load_os(os_default_path()) != 0) {
+        r = -1;
+    } else {
+        alog.steps = steps;
+        alog.cap = sizeof steps / sizeof steps[0];
+        alog.count = 0;
+        alog.lost = 0;
+        m.pokey.audio = &alog;
+        if (machine_on(&m, 0, capture_reset) != 0) {
+            r = -1;
+        } else {
+            sp_xex_start(&sp_xex_state, img_buf, xseg, xex.nseg);
+            capturing = 0;
+            probe_hit = 0;
+            probe_on_xl = xl;
+            for (f = 0; f < PROBE_FRAMES && !(probe_hit & PROBE_KIL); f++) {
+                sally_machine_run_frame(&m, probe_step);
+                alog.count = 0;
+            }
+            *hit = probe_hit;
+        }
+    }
+    machine_xl = save_xl;
+    memcpy(os_img, save_os, sizeof save_os);
+    memcpy(os_sha, save_sha, sizeof save_sha);
+    os_len = save_len;
+    return r;
+}
+
+/* 1 if the segment has a byte in $C000-$CFFF or $D800-$FFFF (RAM only on
+ * the XL, below the OS ROM). $D000-$D7FF are the hardware registers. */
+static int seg_under_os(const sally_xex_seg *s)
+{
+    return (s->start <= 0xCFFFu && s->end >= 0xC000u) || s->end >= 0xD800u;
+}
+
+/* Selects the machine: --machine, else the size of an --os image, else
+ * the 800 for a cartridge and the probe for a XEX title. Returns 0, or the
+ * exit code. */
+static int select_machine(const char *arg, const char *os_override_path)
+{
+    unsigned i;
+    if (arg != NULL) {
+        if (strcmp(arg, "800") == 0)
+            machine_xl = 0;
+        else if (strcmp(arg, "xl") == 0)
+            machine_xl = 1;
+        else {
+            fprintf(stderr, "sallyport: --machine must be 800 or xl\n");
+            return 2;
+        }
+        snprintf(machine_why, sizeof machine_why, "--machine %s", arg);
+    } else if (os_override_path != NULL) {
+        static uint8_t tmp[SALLY_OS_XL_LEN + 1];
+        size_t n = 0;
+        if (sally_media_read_file(os_override_path, tmp, sizeof tmp, sizeof tmp, &n) != SALLY_MEDIA_OK ||
+            (n != SALLY_OS_800_LEN && n != SALLY_OS_XL_LEN)) {
+            fprintf(stderr, "sallyport: OS image %s: not 10240 bytes (800) or 16384 bytes (XL)\n", os_override_path);
+            return 1;
+        }
+        machine_xl = n == SALLY_OS_XL_LEN;
+        snprintf(machine_why, sizeof machine_why, "size of the --os image");
+    } else if (!is_xex) {
+        machine_xl = 0;
+        snprintf(machine_why, sizeof machine_why, "cartridge default");
+    } else {
+        unsigned h800 = 0, hxl = 0;
+        int under_os = 0;
+        for (i = 0; i < xex.nseg; i++)
+            if (seg_under_os(&xex.seg[i]))
+                under_os = 1;
+        if (under_os) {
+            machine_xl = 1;
+            snprintf(machine_why, sizeof machine_why, "probe: a XEX segment is in $C000-$FFFF");
+        } else if (probe_run(0, &h800) != 0 || probe_run(1, &hxl) != 0) {
+            fprintf(stderr, "sallyport: the machine probe cannot load the pinned OS images\n");
+            return 1;
+        } else if ((hxl & PROBE_UNDER_OS) && !(hxl & PROBE_KIL)) {
+            machine_xl = 1;
+            snprintf(machine_why, sizeof machine_why, "probe: the title runs code in the RAM below the OS ROM");
+        } else if ((h800 & (PROBE_C000 | PROBE_KIL)) && !(hxl & PROBE_KIL)) {
+            machine_xl = 1;
+            snprintf(machine_why, sizeof machine_why, "probe: the title %s on the 800 and not on the XL",
+                     (h800 & PROBE_C000) ? "gets to $C000-$CFFF" : "stops (KIL)");
+        } else {
+            machine_xl = 0;
+            snprintf(machine_why, sizeof machine_why, "probe: the title runs on the 800");
+        }
+    }
+    for (i = 0; is_xex && !machine_xl && i < xex.nseg; i++)
+        if (seg_under_os(&xex.seg[i])) {
+            fprintf(stderr, "sallyport: the XEX segment $%04X-$%04X is in $C000-$CFFF or $D800-$FFFF, where the "
+                            "800 has no RAM; use --machine xl\n", xex.seg[i].start, xex.seg[i].end);
+            return 1;
+        }
+    printf("machine: %s (%s)\n", machine_xl ? "XL/XE 64K" : "800 48K", machine_why);
+    return 0;
+}
+
+/* ---- Static control flow in ROM ---------------------------------------- */
+
+static uint16_t queue[65536];
+
+static unsigned rom_flow(const sally_bus *b)
+{
+    unsigned head = 0, tail = 0, added = 0, a;
+    for (a = 0; a < 65536u; a++)
+        if (seen[a] && b->page_kind[a >> 8] == SALLY_PAGE_ROM && !xl_bank_page(a >> 8))
+            queue[tail++] = (uint16_t)a;
+    while (head != tail) {
+        uint16_t pc = queue[head++];
+        uint8_t op, lo, hi;
+        uint16_t next[2];
+        unsigned n = 0, i;
+        if (peek(b, pc, &op) != 1)
+            continue;
+        if (!ends_flow(op))
+            next[n++] = (uint16_t)(pc + op_len(op));
+        if (is_branch(op) && peek(b, (uint16_t)(pc + 1), &lo) == 1)
+            next[n++] = (uint16_t)(pc + 2 + (uint16_t)(int8_t)lo);
+        if ((op == 0x4C || op == 0x20) && peek(b, (uint16_t)(pc + 1), &lo) == 1 &&
+            peek(b, (uint16_t)(pc + 2), &hi) == 1)
+            next[n++] = (uint16_t)(lo | (hi << 8));
+        for (i = 0; i < n; i++) {
+            uint8_t v;
+            if (seen[next[i]] || peek(b, next[i], &v) != 1 || xl_bank_page(next[i] >> 8))
+                continue;
+            seen[next[i]] = 2;
+            opcode[next[i]] = v;
+            queue[tail++] = next[i];
+            added++;
+        }
+    }
+    return added;
+}
+
+/* ROM scan: ROM bytes cannot change, so an instruction at each ROM address
+ * is translated. Then no ROM entry can be missed, also an entry through a
+ * jump table that neither the capture nor the static flow found. A data
+ * byte translated as code has no effect, because the CPU never runs it. */
+static unsigned rom_scan(const sally_bus *b)
+{
+    unsigned a, added = 0;
+    for (a = 0; a < 65536u; a++) {
+        uint8_t v;
+        if (seen[a] || peek(b, (uint16_t)a, &v) != 1 || xl_bank_page(a >> 8))
+            continue;
+        seen[a] = 3;
+        opcode[a] = v;
+        added++;
+    }
+    return added;
+}
+
+/* RAM scan (XEX ports): an instruction at each RAM address of the pages
+ * that have captured code or XEX data, from the RAM at the end of the
+ * attract run (code that the game moved is there). Pages 0 and 1 are not
+ * scanned. The opcode guard of RAM code stops a translation whose opcode is
+ * not the one in RAM, thus a wrong guess cannot give a wrong result. */
+static uint8_t ram_snap[65536];
+
+/* A page that can hold RAM code: a RAM page of the 800 map, or on the XL
+ * each page that is not a cartridge or hardware register page. */
+static int ram_page(const sally_bus *b, unsigned p)
+{
+    if (machine_xl)
+        return !(p >= 0xD0u && p <= 0xD7u) && (b->page_kind[p] != SALLY_PAGE_ROM || xl_bank_page(p));
+    return b->page_kind[p] == SALLY_PAGE_RAM;
+}
+
+static unsigned ram_scan(const sally_bus *b)
+{
+    static uint8_t page[256];
+    unsigned a, i, added = 0;
+    for (a = 0; a < 65536u; a++)
+        if (seen[a] == 1 && ram_page(b, a >> 8))
+            page[a >> 8] = 1;
+    for (i = 0; i < xex.nseg; i++)
+        for (a = xex.seg[i].start; a <= xex.seg[i].end; a++)
+            page[a >> 8] = 1;
+    for (a = 0x200u; a < 65536u; a++) {
+        if (!page[a >> 8] || seen[a] || !ram_page(b, a >> 8))
+            continue;
+        seen[a] = 4;
+        opcode[a] = ram_snap[a];
+        added++;
+    }
+    return added;
+}
+
+/* ---- Capture data (DR-03) -------------------------------------------------- */
+
+static int usable(unsigned a)
+{
+    return seen[a] && !conflict[a];
+}
+
+
+static unsigned long nblocks, ncode_writes, nindirect;
+
+/* Blocks: a block starts at an address that a non-sequential transfer
+ * reached, or that has no captured instruction directly before it. It ends
+ * after a control transfer, before such a start, or at 64 instructions. */
+static int write_capture_data(const char *path)
+{
+    FILE *o = fopen(path, "w");
+    unsigned a;
+    nblocks = ncode_writes = nindirect = 0;
+    if (o == NULL) {
+        fprintf(stderr, "sallyport: cannot write %s\n", path);
+        return -1;
+    }
+    fprintf(o, "# SallyPort capture data (DR-03), image sha256 %s\n", image_sha);
+    fprintf(o, "# block <start> <bank key> <instructions> <bytes> <code bytes> <fnv32> <count> <first frame> <source>\n");
+    for (a = 0; a < 65536u; a++) {
+        unsigned pc = a, ninst = 0, nbytes = 0, j;
+        uint32_t h = 0x811C9DC5u;
+        char hex[3 * BLOCK_MAX * 3 + 1];
+        size_t hl = 0;
+        int starts;
+        if (!seen[a] || conflict[a])
+            continue;
+        /* A start, unless a captured instruction directly before it falls
+         * into it and no non-sequential transfer reached it. */
+        starts = entered[a];
+        if (!starts) {
+            unsigned q;
+            starts = 1;
+            for (q = 1; q <= 3 && q <= a; q++)
+                if (usable(a - q) && op_len(opcode[a - q]) == q && !ends_flow(opcode[a - q]) &&
+                    !is_branch(opcode[a - q]) && opcode[a - q] != 0x20)
+                    starts = 0;
+        }
+        if (!starts)
+            continue;
+        for (;;) {
+            uint8_t op = opcode[pc];
+            unsigned len = op_len(op);
+            for (j = 0; j < len && hl + 3 < sizeof hex; j++) {
+                uint8_t v = 0;
+                peek(&m.bus, (uint16_t)(pc + j), &v);
+                if (j == 0)
+                    v = op;
+                h = (h ^ v) * 0x01000193u;
+                hl += (size_t)snprintf(hex + hl, sizeof hex - hl, "%02X", v);
+            }
+            ninst++;
+            nbytes += len;
+            if (ends_flow(op) || is_branch(op) || op == 0x20 || ninst == BLOCK_MAX)
+                break;
+            pc = (pc + len) & 0xFFFFu;
+            if (!seen[pc] || conflict[pc] || entered[pc])
+                break;
+        }
+        fprintf(o, "block %04X 0 %u %u %s %08X %u %u %s\n", a, ninst, nbytes, hex, (unsigned)h, exec_count[a],
+                first_frame[a] ? first_frame[a] - 1u : 0u,
+                seen[a] == 1 ? "run" : seen[a] == 2 ? "rom-flow" : seen[a] == 3 ? "rom-scan" : "ram-scan");
+        nblocks++;
+    }
+    for (a = 0; a < 65536u; a++)
+        if (code_written[a]) {
+            fprintf(o, "code-write %04X\n", a);
+            ncode_writes++;
+        }
+    for (a = 0; a < 65536u; a++)
+        if (indirect[a]) {
+            fprintf(o, "indirect %04X%s%s%s%s\n", a, (indirect[a] & IND_RTS) ? " rts" : "",
+                    (indirect[a] & IND_RTI) ? " rti" : "", (indirect[a] & IND_JMPI) ? " jmp-ind" : "",
+                    (indirect[a] & IND_INT) ? " interrupt" : "");
+            nindirect++;
+        }
+    return fclose(o) == 0 ? 0 : -1;
+}
+
+/* ---- C generator --------------------------------------------------------- */
+
+static void emit_bytes(FILE *o, const char *name, const uint8_t *d, size_t n)
+{
+    size_t i;
+    fprintf(o, "const uint8_t %s[%zu] = {", name, n);
+    for (i = 0; i < n; i++)
+        fprintf(o, "%s0x%02X,", (i % 16u) ? "" : "\n    ", d[i]);
+    fprintf(o, "\n};\n\n");
+}
+
+/* One C function for each 256-byte page of code. A switch on the PC enters
+ * the translation of each captured instruction. After each instruction,
+ * SP_GEN_STOP goes back to the dispatcher (AR-03, FR-44). A transfer to an
+ * address in the same page goes on with no host call. */
+/* A XEX trap address: the code there goes back to the dispatcher when the
+ * trap applies, and no goto or fall-through gets to it directly. */
+static int is_trap(unsigned a)
+{
+    return is_xex && (a == SP_XEX_TRAP_BOOT || a == SP_XEX_TRAP_INIT);
+}
+
+static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
+{
+    unsigned a, count = 0;
+    int rom = b->page_kind[p] == SALLY_PAGE_ROM && !xl_bank_page(p);
+    fprintf(o, "static int pg_%02X(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", p);
+    fprintf(o, "    for (;;) {\n        switch (c->pc) {\n");
+    for (a = p << 8; a < ((p + 1u) << 8); a++) {
+        if (!usable(a))
+            continue;
+        if (is_trap(a))
+            fprintf(o, "        case 0x%04X: if (sp_xex_at(&sp_xex_state, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
+        else
+            fprintf(o, "        case 0x%04X: goto L_%04X;\n", a, a);
+    }
+    fprintf(o, "        default: return (c->pc >> 8) == 0x%02Xu ? -1 : 0;\n        }\n", p);
+    for (a = p << 8; a < ((p + 1u) << 8); a++) {
+        uint8_t op = opcode[a];
+        unsigned next = a + op_len(op);
+        if (!usable(a))
+            continue;
+        count++;
+        fprintf(o, "    L_%04X: /* %s */\n", a, sally_cpu_mnemonic(op));
+        /* The RAM guard compares before the opcode fetch, with no bus cycle.
+         * Thus a missed-code stop leaves the machine at the instruction
+         * boundary, where the report snapshot must be (FR-47). Only the CPU
+         * writes RAM, so the byte is the same at the fetch cycle. */
+        if (!rom && xl_bank_page(p))
+            /* XL bank page in ROM mode: back to the dispatcher, which runs
+             * the ROM side (pgR_). */
+            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return 0;\n"
+                       "        if (b->ram[0x%04X] != 0x%02X) return -1;\n",
+                    p, a, op);
+        else if (!rom)
+            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM || b->ram[0x%04X] != 0x%02X) return -1;\n",
+                    p, a, op);
+        fprintf(o, "        SP_C_OPCODE;\n");
+        fprintf(o, "        { %s; }\n        if (SP_GEN_STOP) return 0;\n", sally_cpu_microops(op));
+        if (op == 0x4C && rom) {
+            uint8_t lo = 0, hi = 0;
+            unsigned t;
+            int in_rom = peek(b, (uint16_t)(a + 1), &lo) == 1 && peek(b, (uint16_t)(a + 2), &hi) == 1;
+            t = (unsigned)lo | ((unsigned)hi << 8);
+            if (in_rom && (t >> 8) == p && usable(t) && !is_trap(t)) {
+                fprintf(o, "        goto L_%04X;\n", t);
+                continue;
+            }
+        }
+        if (ends_flow(op) || is_branch(op) || op == 0x20 || (next >> 8) != p || !usable(next) || is_trap(next)) {
+            fprintf(o, "        continue;\n");
+            continue;
+        }
+        {
+            unsigned q = a + 1;
+            while (q < next && !usable(q))
+                q++;
+            if (q != next)
+                fprintf(o, "        goto L_%04X;\n", next);
+        }
+    }
+    fprintf(o, "    }\n}\n\n");
+    return count;
+}
+
+/* The ROM side of an XL bank page: an instruction at each address, from
+ * the OS image (ROM bytes cannot change, as in rom_scan). Each instruction
+ * first checks that the page is ROM: a port B write can change the map, and
+ * then the dispatcher runs the RAM side (pg_). */
+static unsigned emit_xl_rom_page(FILE *o, unsigned p)
+{
+    unsigned a, count = 0;
+    fprintf(o, "static int pgR_%02X(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", p);
+    fprintf(o, "    for (;;) {\n        switch (c->pc) {\n");
+    for (a = p << 8; a < ((p + 1u) << 8); a++) {
+        if (is_trap(a))
+            fprintf(o, "        case 0x%04X: if (sp_xex_at(&sp_xex_state, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
+        else
+            fprintf(o, "        case 0x%04X: goto L_%04X;\n", a, a);
+    }
+    fprintf(o, "        default: return 0;\n        }\n");
+    for (a = p << 8; a < ((p + 1u) << 8); a++) {
+        uint8_t op = xl_rom_byte(a);
+        unsigned len = op_len(op), next = a + len;
+        count++;
+        fprintf(o, "    L_%04X: /* %s */\n", a, sally_cpu_mnemonic(op));
+        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_ROM) return 0;\n", p);
+        fprintf(o, "        SP_C_OPCODE;\n");
+        fprintf(o, "        { %s; }\n        if (SP_GEN_STOP) return 0;\n", sally_cpu_microops(op));
+        if (op == 0x4C && ((a + 2u) >> 8) == p) {
+            unsigned tg = (unsigned)xl_rom_byte(a + 1u) | ((unsigned)xl_rom_byte(a + 2u) << 8);
+            if ((tg >> 8) == p && !is_trap(tg)) {
+                fprintf(o, "        goto L_%04X;\n", tg);
+                continue;
+            }
+        }
+        if (ends_flow(op) || is_branch(op) || op == 0x20 || (next >> 8) != p || is_trap(next)) {
+            fprintf(o, "        continue;\n");
+            continue;
+        }
+        if (len > 1u)
+            fprintf(o, "        goto L_%04X;\n", next);
+    }
+    fprintf(o, "    }\n}\n\n");
+    return count;
+}
+
+static unsigned translated;
+
+static int generate(const char *path, int pal)
+{
+    FILE *o = fopen(path, "w");
+    unsigned p, a;
+    unsigned char page_used[256] = {0};
+    translated = 0;
+    if (o == NULL) {
+        fprintf(stderr, "sallyport: cannot write %s\n", path);
+        return -1;
+    }
+    for (a = 0; a < 65536u; a++)
+        if (usable(a))
+            page_used[a >> 8] = 1;
+    fprintf(o, "/* Generated by sallyport port. Translated 6502 code and the images as\n"
+               " * data. This file contains a translation of a game image and is for the\n"
+               " * owner of that image only. Do not edit. */\n"
+               "#include \"sp_gen.h\"\n#include \"cpu_ops.h\"\n#include \"sp_xex.h\"\n\n"
+               "#if defined(__clang__)\n#pragma clang diagnostic ignored \"-Wunused-label\"\n#endif\n\n"
+               "/* Back to the dispatcher at a frame end, an interrupt, a WSYNC repoll\n"
+               " * or a KIL: the same instruction boundary as the interpreter. */\n"
+               "#define SP_GEN_STOP (c->nmi_pend | c->irq_pend | c->halted | \\\n"
+               "    (b->repoll_at != SALLY_NEVER) | (m->gtia.frames != f0))\n\n");
+    emit_bytes(o, "sp_gen_os", os_img, os_len);
+    fprintf(o, "const size_t sp_gen_os_len = %zu;\nconst int sp_gen_xl = %d;\nconst int sp_gen_os_altirra = %d;\n\n",
+            os_len, machine_xl, strcmp(os_sha, os_pinned_sha()) == 0);
+    if (is_xex) {
+        static const uint8_t none[1] = {0};
+        unsigned i;
+        emit_bytes(o, "sp_gen_cart", none, 1);
+        fprintf(o, "const size_t sp_gen_cart_len = 0;\n");
+        emit_bytes(o, "sp_gen_xex", img_buf, img_len);
+        fprintf(o, "const sp_xex_seg sp_gen_xex_seg[%u] = {\n", xex.nseg);
+        for (i = 0; i < xex.nseg; i++)
+            fprintf(o, "    {0x%04X, 0x%04X, %lu},\n", xseg[i].start, xseg[i].end, (unsigned long)xseg[i].offset);
+        fprintf(o, "};\nconst unsigned sp_gen_xex_nseg = %u;\n", xex.nseg);
+    } else {
+        static const uint8_t none[1] = {0};
+        emit_bytes(o, "sp_gen_cart", cart.data, cart.len);
+        fprintf(o, "const size_t sp_gen_cart_len = %zu;\n", cart.len);
+        emit_bytes(o, "sp_gen_xex", none, 1);
+        fprintf(o, "const sp_xex_seg sp_gen_xex_seg[1] = {{0, 0, 0}};\nconst unsigned sp_gen_xex_nseg = 0;\n");
+    }
+    fprintf(o, "const int sp_gen_pal = %d;\n", pal);
+    fprintf(o, "const char sp_gen_image_sha256[65] = \"%s\";\n\n", image_sha);
+    for (p = 0; p < 256u; p++) {
+        if (page_used[p])
+            translated += emit_page(o, &m.bus, p);
+        if (xl_bank_page(p))
+            translated += emit_xl_rom_page(o, p);
+    }
+    fprintf(o, "const unsigned sp_gen_instructions = %u;\n\n", translated);
+    fprintf(o, "int sp_gen_run_frame(sally_machine *m)\n{\n"
+               "    sally_cpu *c = &m->cpu;\n    sally_bus *b = &m->bus;\n"
+               "    uint64_t f0 = m->gtia.frames;\n    int r;\n"
+               "    while (m->gtia.frames == f0) {\n"
+               "        if (c->halted) {\n            sally_bus_idle(b);\n            continue;\n        }\n"
+               "        SP_REPOLL;\n"
+               "        if (c->nmi_pend) {\n            c->nmi_pend = 0;\n            c->irq_pend = 0;\n"
+               "            SP_INTERRUPT(SP_VEC_NMI);\n            continue;\n        }\n"
+               "        if (c->irq_pend) {\n            c->irq_pend = 0;\n"
+               "            SP_INTERRUPT(SP_VEC_IRQ);\n            continue;\n        }\n");
+    if (is_xex)
+        fprintf(o, "        if (sp_xex_at(&sp_xex_state, c->pc)) {\n            sp_xex_trap(&sp_xex_state, c, b);\n"
+                   "            continue;\n        }\n");
+    fprintf(o, "        switch (c->pc >> 8) {\n");
+    for (p = 0; p < 256u; p++) {
+        if (xl_bank_page(p) && page_used[p])
+            fprintf(o, "        case 0x%02X: r = b->page_kind[0x%02X] == SALLY_PAGE_ROM ? pgR_%02X(m, c, b, f0) "
+                       ": pg_%02X(m, c, b, f0); break;\n", p, p, p, p);
+        else if (xl_bank_page(p))
+            fprintf(o, "        case 0x%02X: r = b->page_kind[0x%02X] == SALLY_PAGE_ROM ? pgR_%02X(m, c, b, f0) : -1; "
+                       "break;\n", p, p, p);
+        else if (page_used[p])
+            fprintf(o, "        case 0x%02X: r = pg_%02X(m, c, b, f0); break;\n", p, p);
+    }
+    fprintf(o, "        default: r = -1; break;\n        }\n"
+               "        if (r != 0) {\n            c->op = sally_bus_peek(b, c->pc);\n            return -1;\n        }\n"
+               "    }\n    sally_pokey_sync(&m->pokey);\n    return 0;\n}\n");
+    if (fclose(o) != 0)
+        return -1;
+    printf("translated %u instructions\n", translated);
+    return 0;
+}
+
+/* ---- Compile --------------------------------------------------------------- */
+
+static void rsp_arg(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; *s; s++)
+        fputc(*s == '\\' ? '/' : *s, f);
+    fputs("\"\n", f);
+}
+
+/* Runs a command line. On Windows, cmd.exe removes the first and the last
+ * quote of the line, so the line gets one more pair. */
+static FILE *open_cmd(const char *line, char *buf, size_t cap)
+{
+#ifdef _WIN32
+    snprintf(buf, cap, "\"%s\"", line);
+#else
+    snprintf(buf, cap, "%s", line);
+#endif
+    return SP_POPEN(buf, "r");
+}
+
+static int run_cmd(const char *line)
+{
+    char buf[4096], out[512];
+    FILE *p = open_cmd(line, buf, sizeof buf);
+    if (p == NULL)
+        return -1;
+    while (fgets(out, sizeof out, p) != NULL)
+        fputs(out, stdout);
+    return SP_PCLOSE(p);
+}
+
+static int compile(const char *gen_c, const char *out_exe, const char *rsp_path, int linux_target)
+{
+    static const char *const win_libs[] = {"-lsetupapi", "-lwinmm", "-limm32", "-lversion", "-lole32",
+                                           "-loleaut32", "-lgdi32", "-luser32", "-lshell32", "-luuid",
+                                           "-ladvapi32", "-lcfgmgr32", NULL};
+    static const char *const linux_libs[] = {"-lm", "-lpthread", "-ldl", NULL};
+    const char *const *libs = linux_target ? linux_libs : win_libs;
+    const char *inputs[] = {SP_LIBSALLY, SP_SDL3_LIB};
+    char line[2048];
+    FILE *f;
+    unsigned i;
+    int rc;
+    /* AR-07, OPR-06, TC-14: the interpreter never goes on an output link line. */
+    for (i = 0; i < 2; i++) {
+        if (strstr(inputs[i], "cpu_interp") != NULL || strstr(inputs[i], "sally_interp") != NULL) {
+            fprintf(stderr, "sallyport: the interpreter is on the output link line (%s)\n", inputs[i]);
+            return -1;
+        }
+    }
+    f = fopen(rsp_path, "w");
+    if (f == NULL)
+        return -1;
+    fprintf(f, "-target\n%s\n-O2\n-std=c17\n", linux_target ? "x86_64-linux-gnu.2.28" : "x86_64-windows-gnu");
+    rsp_arg(f, "-I" SP_SRC_DIR "/core");
+    rsp_arg(f, "-I" SP_SRC_DIR "/runtime");
+    rsp_arg(f, "-I" SP_SRC_DIR "/media");
+    rsp_arg(f, "-I" SP_SRC_DIR "/platform");
+    rsp_arg(f, "-I" SP_SDL3_INC);
+    rsp_arg(f, gen_c);
+    rsp_arg(f, SP_SRC_DIR "/runtime/sp_runtime.c");
+    rsp_arg(f, SP_SRC_DIR "/runtime/sp_xex.c");
+    rsp_arg(f, SP_SRC_DIR "/media/report.c");
+    rsp_arg(f, SP_SRC_DIR "/media/rec.c");
+    rsp_arg(f, SP_SRC_DIR "/runtime/sp_input.c");
+    rsp_arg(f, SP_SRC_DIR "/platform/sp_sdl.c");
+    rsp_arg(f, SP_SRC_DIR "/platform/sp_audio.c");
+    for (i = 0; i < 2; i++)
+        rsp_arg(f, inputs[i]);
+    for (i = 0; libs[i]; i++)
+        fprintf(f, "%s\n", libs[i]);
+    if (!linux_target)
+        fputs("-Wl,--subsystem,windows\n", f);
+    else
+        fputs("-s\n", f); /* no debug data in the file (Windows puts it in a .pdb) */
+    fputs("-o\n", f);
+    rsp_arg(f, out_exe);
+    fclose(f);
+    snprintf(line, sizeof line, "\"%s\" cc @\"%s\"", SP_ZIG_EXE, rsp_path);
+    printf("compiling with zig cc\n");
+    fflush(stdout);
+    rc = run_cmd(line);
+    if (rc != 0) {
+        fprintf(stderr, "sallyport: zig cc failed (%d)\n", rc);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- Runs and co-simulation ---------------------------------------------- */
+
+typedef struct run {
+    char name[48];
+    char rec_path[PATH_CAP]; /* empty: no input (attract mode) */
+    int capture;
+    int resume;              /* 1: starts from the snapshot of the missed-code report (FR-48) */
+    uint64_t all, audio;     /* development emulator */
+    uint64_t n_all, n_audio; /* executable */
+    char result[160];        /* "same", "different", "missed code at ...", "not run" */
+} run;
+
+static run runs[MAX_RUNS];
+static unsigned nruns;
+static sally_rec rec_buf;
+
+static int add_run(const char *name, const char *rec_path, int capture)
+{
+    if (nruns == MAX_RUNS)
+        return -1;
+    snprintf(runs[nruns].name, sizeof runs[nruns].name, "%s", name);
+    snprintf(runs[nruns].rec_path, sizeof runs[nruns].rec_path, "%s", rec_path ? rec_path : "");
+    runs[nruns].capture = capture;
+    runs[nruns].resume = 0;
+    snprintf(runs[nruns].result, sizeof runs[nruns].result, "not run");
+    nruns++;
+    return 0;
+}
+
+static int verify_run(const char *exe, run *r, unsigned long frames)
+{
+    char line[4 * PATH_CAP], buf[4 * PATH_CAP + 8], out[512];
+    FILE *p;
+    int got = 0;
+    char res[PATH_CAP + 16] = "";
+    if (r->resume)
+        snprintf(res, sizeof res, " --resume \"%s\"", resume_path);
+    if (r->rec_path[0])
+        snprintf(line, sizeof line, "\"%s\" --verify --frames %lu%s --rec \"%s\"", exe, frames, res, r->rec_path);
+    else
+        snprintf(line, sizeof line, "\"%s\" --verify --frames %lu%s", exe, frames, res);
+    p = open_cmd(line, buf, sizeof buf);
+    if (p == NULL)
+        return -1;
+    while (fgets(out, sizeof out, p) != NULL) {
+        unsigned long fr;
+        unsigned long long a, au;
+        char *nl = strchr(out, '\n');
+        if (nl)
+            *nl = 0;
+        if (sscanf(out, "frames %lu all_hash %llx audio_hash %llx", &fr, &a, &au) == 3) {
+            r->n_all = a;
+            r->n_audio = au;
+            got = 1;
+        } else if (strncmp(out, "missed code", 11) == 0) {
+            snprintf(r->result, sizeof r->result, "%.150s", out);
+            got = 2;
+        }
+    }
+    SP_PCLOSE(p);
+    if (got == 1)
+        snprintf(r->result, sizeof r->result, "%s",
+                 (r->n_all == r->all && r->n_audio == r->audio) ? "same" : "different");
+    else if (got == 0)
+        snprintf(r->result, sizeof r->result, "no result from the executable");
+    return 0;
+}
+
+/* ---- Report (FR-03) ------------------------------------------------------- */
+
+typedef struct report_info {
+    const char *image_path, *out, *target, *os_path;
+    int pal, os_override, verified;
+    unsigned long frames, rom_seen, ram_seen, rom_flow_added, rom_scan_added, ram_scan_added, conflicts;
+    const char *db_path;
+    unsigned long db_before, db_after, db_merges;
+} report_info;
+
+static void json_str(FILE *o, const char *s)
+{
+    fputc('"', o);
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\')
+            fputc('\\', o);
+        if ((unsigned char)*s < 0x20)
+            continue;
+        fputc(*s, o);
+    }
+    fputc('"', o);
+}
+
+static int write_report(const report_info *ri, const char *txt_path, const char *json_path, int cosim_ok)
+{
+    FILE *t = fopen(txt_path, "w"), *j = fopen(json_path, "w");
+    unsigned i;
+    if (t == NULL || j == NULL) {
+        if (t)
+            fclose(t);
+        if (j)
+            fclose(j);
+        return -1;
+    }
+    fprintf(t, "SallyPort port report\n\n");
+    fprintf(t, "Notice: the executable contains a translation of a game image. It is for the owner of that image only.\n\n");
+    fprintf(t, "image            %s\n", ri->image_path);
+    fprintf(t, "image sha256     %s\n", image_sha);
+    if (is_xex)
+        fprintf(t, "format           XEX file, %u segments, direct load at the OS disk boot (FR-33)\n", xex.nseg);
+    else
+        fprintf(t, "format           %s, standard %uK cartridge\n", cart.had_header ? "CART file" : "raw dump",
+                (unsigned)(cart.len / 1024u));
+    fprintf(t, "machine          %s, %s (%s)\n", machine_xl ? "Atari XL/XE, 64K" : "Atari 800, 48K",
+            ri->pal ? "PAL" : "NTSC", machine_why);
+    fprintf(t, "OS               %s, sha256 %s%s\n", ri->os_override ? ri->os_path : os_pinned_name(), os_sha,
+            ri->os_override ? " (override)" : "");
+    fprintf(t, "BASIC            off\n");
+    fprintf(t, "target           %s x86-64\n", ri->target);
+    fprintf(t, "overrides        %s%s%s\n", ri->pal ? "--pal " : "", ri->os_override ? "--os " : "",
+            (!ri->pal && !ri->os_override) ? "none" : "");
+    fprintf(t, "output           %s\n\n", ri->out);
+    fprintf(t, "capture: %u runs of %lu frames\n", nruns - 1u, ri->frames);
+    fprintf(t, "  capture database                  %s\n", ri->db_path);
+    fprintf(t, "  database instruction addresses    %lu before this port, %lu after (%lu merges)\n", ri->db_before,
+            ri->db_after, ri->db_merges);
+    fprintf(t, "  instruction addresses (runs, db)  ROM %lu, RAM %lu\n", ri->rom_seen, ri->ram_seen);
+    fprintf(t, "  more from the ROM control flow    %lu\n", ri->rom_flow_added);
+    fprintf(t, "  more from the ROM scan            %lu\n", ri->rom_scan_added);
+    if (machine_xl)
+        fprintf(t, "  XL OS ROM side (from the image)   %u (64 pages that port B can switch)\n", xl_rom_count());
+    fprintf(t, "  more from the RAM scan            %lu\n", ri->ram_scan_added);
+    fprintf(t, "  translated instructions           %u\n", translated);
+    fprintf(t, "  blocks                            %lu\n", nblocks);
+    fprintf(t, "  variants                          1 for each block (more variants: v0.4)\n");
+    fprintf(t, "  RAM addresses with two opcodes    %lu (not translated)\n", ri->conflicts);
+    fprintf(t, "  writes to code bytes              %lu addresses\n", ncode_writes);
+    fprintf(t, "  indirect targets                  %lu\n", nindirect);
+    fprintf(t, "  known missed entries              %lu I/O steps\n\n", io_steps);
+    fprintf(t, "co-simulation (TC-04): %s\n", !ri->verified ? "not run" : cosim_ok ? "pass" : "FAIL");
+    for (i = 0; i < nruns; i++)
+        fprintf(t, "  %-24s %-8s interp %016llx/%016llx  exe %016llx/%016llx  %s\n", runs[i].name,
+                runs[i].capture ? "capture" : "extra", (unsigned long long)runs[i].all,
+                (unsigned long long)runs[i].audio, (unsigned long long)runs[i].n_all,
+                (unsigned long long)runs[i].n_audio, runs[i].result);
+    fprintf(t, "\noracle (TC-03): not run by the port command (harness: sp_oracle, tools/altirra_compare.py)\n");
+    fprintf(t, "\nwarnings: %u\n", nwarn);
+    for (i = 0; i < nwarn; i++)
+        fprintf(t, "  %s\n", warnings[i]);
+
+    fprintf(j, "{\n  \"tool\": \"sallyport\",\n  \"notice\": \"The executable contains a translation of a game "
+               "image. It is for the owner of that image only.\",\n");
+    fprintf(j, "  \"image\": ");
+    json_str(j, ri->image_path);
+    fprintf(j, ",\n  \"image_sha256\": \"%s\",\n", image_sha);
+    if (is_xex)
+        fprintf(j, "  \"format\": {\"kind\": \"xex\", \"segments\": %u, \"size\": %zu},\n", xex.nseg, img_len);
+    else
+        fprintf(j, "  \"format\": {\"kind\": \"cartridge\", \"cart_header\": %s, \"size\": %zu},\n",
+                cart.had_header ? "true" : "false", cart.len);
+    fprintf(j, "  \"machine\": {\"model\": \"%s\", \"ram_kb\": %d, \"region\": \"%s\", \"selected_by\": ",
+            machine_xl ? "xl" : "800", machine_xl ? 64 : 48, ri->pal ? "PAL" : "NTSC");
+    json_str(j, machine_why);
+    fprintf(j, "},\n");
+    fprintf(j, "  \"os\": {\"name\": ");
+    json_str(j, ri->os_override ? ri->os_path : os_pinned_name());
+    fprintf(j, ", \"sha256\": \"%s\", \"override\": %s},\n", os_sha, ri->os_override ? "true" : "false");
+    fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-x86_64\",\n", ri->target);
+    fprintf(j, "  \"overrides\": [%s%s%s],\n", ri->pal ? "\"pal\"" : "", (ri->pal && ri->os_override) ? ", " : "",
+            ri->os_override ? "\"os\"" : "");
+    fprintf(j, "  \"output\": ");
+    json_str(j, ri->out);
+    fprintf(j, ",\n  \"capture\": {\"runs\": %u, \"frames_per_run\": %lu, \"rom_addresses\": %lu, "
+               "\"ram_addresses\": %lu, \"rom_flow_added\": %lu, \"rom_scan_added\": %lu, \"ram_scan_added\": %lu, "
+               "\"xl_rom_side\": %u, \"translated_instructions\": %u, "
+               "\"blocks\": %lu, \"variants_per_block\": 1, \"ram_opcode_conflicts\": %lu, "
+               "\"code_write_addresses\": %lu, \"indirect_targets\": %lu, \"io_steps\": %lu, "
+               "\"db_addresses_before\": %lu, \"db_addresses_after\": %lu, \"db_merges\": %lu, \"db\": ",
+            nruns - 1u, ri->frames, ri->rom_seen, ri->ram_seen, ri->rom_flow_added, ri->rom_scan_added, ri->ram_scan_added,
+            machine_xl ? xl_rom_count() : 0u, translated, nblocks, ri->conflicts,
+            ncode_writes, nindirect, io_steps, ri->db_before, ri->db_after, ri->db_merges);
+    json_str(j, ri->db_path);
+    fprintf(j, "},\n");
+    fprintf(j, "  \"cosim\": {\"result\": \"%s\", \"runs\": [\n", !ri->verified ? "not run" : cosim_ok ? "pass" : "fail");
+    for (i = 0; i < nruns; i++) {
+        fprintf(j, "    {\"name\": ");
+        json_str(j, runs[i].name);
+        fprintf(j, ", \"capture\": %s, \"interp_all\": \"%016llx\", \"interp_audio\": \"%016llx\", "
+                   "\"exe_all\": \"%016llx\", \"exe_audio\": \"%016llx\", \"result\": ",
+                runs[i].capture ? "true" : "false", (unsigned long long)runs[i].all,
+                (unsigned long long)runs[i].audio, (unsigned long long)runs[i].n_all,
+                (unsigned long long)runs[i].n_audio);
+        json_str(j, runs[i].result);
+        fprintf(j, "}%s\n", i + 1 < nruns ? "," : "");
+    }
+    fprintf(j, "  ]},\n  \"oracle\": {\"result\": \"not run\"},\n  \"warnings\": [");
+    for (i = 0; i < nwarn; i++) {
+        fprintf(j, "%s", i ? ", " : "");
+        json_str(j, warnings[i]);
+    }
+    fprintf(j, "]\n}\n");
+    fclose(t);
+    return fclose(j) == 0 ? 0 : -1;
+}
+
+/* ---- Main -------------------------------------------------------------------- */
+
+static int usage(void)
+{
+    fprintf(stderr,
+            "usage: sallyport port IMAGE [--out FILE] [--target windows|linux] [--os FILE] [--pal]\n"
+            "                      [--machine 800|xl]\n"
+            "       sallyport machine IMAGE [--machine 800|xl] [--os FILE]   (the machine selection only)\n"
+            "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
+            "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
+            "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT]\n"
+            "  --resume-capture REPORT  capture from the snapshot of a missed-code report (FR-48). Each\n"
+            "                           --rec FILE then gives one run from the snapshot, with the frame\n"
+            "                           numbers of the report. With no --rec: one run with no input and\n"
+            "                           one with seeded random input, from the snapshot.\n"
+            "  --machine 800|xl         the 800 48K or the XL/XE 64K (FR-25b). Default: the size of the\n"
+            "                           --os image, else the 800 for a cartridge and a probe for a XEX.\n");
+    return 2;
+}
+
+/* Returns -1 if the absolute path does not fit in out. */
+static int make_abs(const char *in, char *out, size_t cap)
+{
+    int n;
+#ifdef _WIN32
+    if (_fullpath(out, in, cap) != NULL)
+        return 0;
+    n = snprintf(out, cap, "%s", in);
+#else
+    char tmp[PATH_MAX];
+    const char *slash = strrchr(in, '/');
+    if (realpath(in, tmp) != NULL) {
+        n = snprintf(out, cap, "%s", tmp);
+    } else if (slash != NULL) {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof dir, "%.*s", (int)(slash - in), in);
+        if (realpath(dir, tmp) != NULL)
+            n = snprintf(out, cap, "%s%s", tmp, slash);
+        else
+            n = snprintf(out, cap, "%s", in);
+    } else if (realpath(".", tmp) != NULL) {
+        n = snprintf(out, cap, "%s/%s", tmp, in);
+    } else {
+        n = snprintf(out, cap, "%s", in);
+    }
+#endif
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
+}
+
+/* Output name from the image file name: letters, digits, '-' and '_' only. */
+static void default_out(const char *image, char *out, size_t cap, int linux_target)
+{
+    const char *base = image, *s;
+    char name[64];
+    size_t n = 0;
+    for (s = image; *s; s++)
+        if (*s == '/' || *s == '\\')
+            base = s + 1;
+    for (s = base; *s && *s != '.' && n + 1 < sizeof name; s++) {
+        char ch = *s;
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')
+            name[n++] = ch;
+        else if (n > 0 && name[n - 1] != '_')
+            name[n++] = '_';
+    }
+    while (n > 0 && name[n - 1] == '_')
+        n--;
+    name[n] = 0;
+    snprintf(out, cap, "%s%s", n ? name : "game", linux_target ? "" : ".exe");
+}
+
+/* Reads and checks the missed-code report of --resume-capture or play
+ * --resume. Returns 0, or the exit code. */
+static int load_resume(const char *resume_arg, unsigned long frames)
+{
+    /* The report comes from the user data folder: untrusted (SR-01). */
+    size_t n = 0;
+    sally_media_err e;
+    if (make_abs(resume_arg, resume_path, sizeof resume_path) != 0) {
+        fprintf(stderr, "sallyport: the report path is too long\n");
+        return 2;
+    }
+    e = sally_media_read_file(resume_path, rep_buf, sizeof rep_buf, sizeof rep_buf, &n);
+    if (e == SALLY_MEDIA_OK)
+        e = sally_report_parse(rep_buf, n, &resume_rep);
+    if (e != SALLY_MEDIA_OK) {
+        fprintf(stderr, "sallyport: report %s: %s\n", resume_path, sally_media_error(e));
+        return 1;
+    }
+    if (strcmp(resume_rep.sha256, image_sha) != 0) {
+        fprintf(stderr, "sallyport: the report is for a different image (SHA-256 %s)\n", resume_rep.sha256);
+        return 1;
+    }
+    if ((!is_xex && resume_rep.xex_state != SP_XEX_OFF) ||
+        (is_xex && (resume_rep.xex_state == SP_XEX_OFF || resume_rep.xex_next > xex.nseg)) ||
+        resume_rep.frame > 0xFFFFFFFFull - frames) {
+        fprintf(stderr, "sallyport: the report has a loader state or frame that is not correct\n");
+        return 1;
+    }
+    if (resume_rep.pc < 0x0100u || resume_rep.bank != 0)
+        warn("the report PC is in page 0, or the report has a bank key; v0.3 has no banks");
+    have_resume = 1;
+    printf("resume: report %s, missed code at $%04X (%02X %02X %02X), frame %llu\n", resume_path, resume_rep.pc,
+           resume_rep.code[0], resume_rep.code[1], resume_rep.code[2], (unsigned long long)resume_rep.frame);
+    return 0;
+}
+
+/* ---- Capture database (FR-48) --------------------------------------------- */
+
+static sp_capdb db, run_db;
+
+/* The capture data of this port's runs (seen == 1 only: the ROM flow and
+ * the scans are not in the database). */
+static void runs_to_db(sp_capdb *d)
+{
+    unsigned a;
+    sp_capdb_init(d, image_sha, os_sha);
+    for (a = 0; a < 65536u; a++) {
+        uint8_t f = 0;
+        if (seen[a] == 1)
+            f |= SP_CAP_SEEN;
+        if (seen[a] == 1 && conflict[a])
+            f |= SP_CAP_CONFLICT;
+        if (entered[a])
+            f |= SP_CAP_ENTERED;
+        if (codebyte[a])
+            f |= SP_CAP_CODEBYTE;
+        if (code_written[a])
+            f |= SP_CAP_WRITTEN;
+        d->flags[a] = f;
+        d->opcode[a] = seen[a] == 1 ? opcode[a] : 0;
+        d->indirect[a] = (uint8_t)(indirect[a] & SP_CAP_IND_ALL);
+        d->exec_count[a] = exec_count[a];
+        d->first_frame[a] = first_frame[a];
+    }
+}
+
+/* The merged database becomes the capture data for the translation. */
+static void db_to_capture(const sp_capdb *d)
+{
+    unsigned a;
+    for (a = 0; a < 65536u; a++) {
+        uint8_t f = d->flags[a];
+        seen[a] = (f & SP_CAP_SEEN) ? 1 : 0;
+        opcode[a] = d->opcode[a];
+        conflict[a] = (f & SP_CAP_CONFLICT) ? 1 : 0;
+        entered[a] = (f & SP_CAP_ENTERED) ? 1 : 0;
+        codebyte[a] = (f & SP_CAP_CODEBYTE) ? 1 : 0;
+        code_written[a] = (f & SP_CAP_WRITTEN) ? 1 : 0;
+        indirect[a] = d->indirect[a];
+        exec_count[a] = d->exec_count[a];
+        first_frame[a] = d->first_frame[a];
+    }
+}
+
+/* <folder of out>/.sallyport-capture/<image SHA-256>.db. Makes the folder. */
+static int db_path_for(const char *out, char *path, size_t cap)
+{
+    const char *s = strrchr(out, '/');
+#ifdef _WIN32
+    const char *bs = strrchr(out, '\\');
+    if (bs != NULL && (s == NULL || bs > s))
+        s = bs;
+#endif
+    int dl = s != NULL ? (int)(s - out) : 0;
+    char dir[PATH_CAP + 32];
+    if (s == NULL || snprintf(dir, sizeof dir, "%.*s/.sallyport-capture", dl, out) >= (int)sizeof dir)
+        return -1;
+    if (SP_MKDIR(dir) != 0 && errno != EEXIST)
+        return -1;
+    if (snprintf(path, cap, "%s/%s%s.db", dir, image_sha, machine_xl ? "-xl" : "") >= (int)cap)
+        return -1;
+    return 0;
+}
+
+/* ---- sallyport play (FR-45) and check-rec (DR-02) --------------------------- */
+
+/* The play session: the development emulator in the window of the shared
+ * platform layer. Each change of the input goes into the recording. The
+ * hashes of the session are the hashes of --verify (TC-04 format), so that
+ * a replay can be checked against the live session. */
+typedef struct play_ctx {
+    int pal, capture;
+    unsigned long frame, frames_played;
+    uint64_t all, audio;
+    unsigned top;
+    uint32_t nev;
+    int full;
+    char err[256];
+} play_ctx;
+
+static uint32_t play_frame[SALLY_REC_MAX];
+static sally_rec_state play_state[SALLY_REC_MAX];
+
+static int play_power_on(void *vctx, sally_machine *mm)
+{
+    play_ctx *c = (play_ctx *)vctx;
+    if (machine_on(mm, c->pal, capture_reset) != 0) {
+        snprintf(c->err, sizeof c->err, "power-on failed");
+        return -1;
+    }
+    sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    c->frame = 0;
+    if (have_resume) {
+        const char *err = "";
+        if (sally_state_load(mm, resume_rep.snap, resume_rep.snap_len, &err) != 0) {
+            snprintf(c->err, sizeof c->err, "the snapshot of the report does not load: %s", err);
+            return -1;
+        }
+        sp_xex_state.state = resume_rep.xex_state;
+        sp_xex_state.next = resume_rep.xex_next;
+        sp_xex_state.run_set = resume_rep.xex_run_set;
+        c->frame = (unsigned long)resume_rep.frame;
+    }
+    capturing = c->capture;
+    if (c->capture) {
+        mm->bus.trace = tbuf;
+        mm->bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
+    }
+    c->all = FNV_INIT;
+    c->audio = FNV_INIT;
+    c->frames_played = 0;
+    c->nev = 0;
+    return 0;
+}
+
+static void play_input(void *vctx, const sally_machine *mm, const sp_frame_in *in)
+{
+    play_ctx *c = (play_ctx *)vctx;
+    sally_rec_state s;
+    (void)mm;
+    sp_input_to_rec(in, &s);
+    if (c->nev > 0 && memcmp(&play_state[c->nev - 1u], &s, sizeof s) == 0)
+        return;
+    if (c->nev == SALLY_REC_MAX) {
+        c->full = 1;
+        return;
+    }
+    play_frame[c->nev] = (uint32_t)c->frame;
+    play_state[c->nev] = s;
+    c->nev++;
+}
+
+static int play_run_frame(void *vctx, sally_machine *mm)
+{
+    play_ctx *c = (play_ctx *)vctx;
+    uint64_t hf = FNV_INIT, hr;
+    unsigned row;
+    size_t k;
+    cur_frame = (uint32_t)c->frame;
+    sally_machine_run_frame(mm, run_step);
+    if (mm->pokey.audio != NULL) {
+        for (k = 0; k < mm->pokey.audio->count; k++) {
+            c->audio = fnv(c->audio, &mm->pokey.audio->steps[k].cycle, sizeof mm->pokey.audio->steps[k].cycle);
+            c->audio = fnv(c->audio, &mm->pokey.audio->steps[k].level, 1);
+        }
+    }
+    for (row = 0; row < SALLY_FB_H; row++)
+        hf = fnv(hf, &mm->gtia.fb[row][24], 336);
+    hr = fnv(FNV_INIT, mm->bus.ram, c->top);
+    c->all = fnv(c->all, &hf, sizeof hf);
+    c->all = fnv(c->all, &hr, sizeof hr);
+    c->frame++;
+    c->frames_played++;
+    return 0;
+}
+
+static const char *play_error(void *vctx)
+{
+    return ((play_ctx *)vctx)->err;
+}
+
+static int play_usage(void)
+{
+    fprintf(stderr,
+            "usage: sallyport play IMAGE [--out FOLDER] [--rec-out FILE] [--no-capture] [--resume REPORT]\n"
+            "                      [--os FILE] [--pal] [--run-in-background]\n"
+            "  Plays the image in the development emulator (FR-45) and records the session.\n"
+            "  --out FOLDER      the output folder of the ports: the capture database is in\n"
+            "                    FOLDER/.sallyport-capture (default: the current folder)\n"
+            "  --rec-out FILE    the recording (default: FOLDER/play-<image SHA-256>-<n>.rec)\n"
+            "  --no-capture      record a test recording only; the database does not change (TC-12)\n"
+            "  --resume REPORT   start at the snapshot of a missed-code report\n"
+            "usage: sallyport check-rec IMAGE REC [--resume REPORT] [--os FILE] [--pal]\n"
+            "  Replays a play recording in the development emulator and compares the hashes\n"
+            "  with the hashes of the live session (the '# end' line of the recording).\n");
+    return 2;
+}
+
+/* The "# end frame N all_hash H audio_hash A" line of a play recording. */
+static int rec_end_line(const char *text, size_t n, unsigned long *frames, unsigned long long *all,
+                        unsigned long long *audio)
+{
+    size_t i = 0;
+    while (i < n) {
+        const char *s = text + i;
+        const char *nl = memchr(s, '\n', n - i);
+        size_t len = nl ? (size_t)(nl - s) : n - i;
+        char line[160];
+        if (len < sizeof line) {
+            memcpy(line, s, len);
+            line[len] = 0;
+            if (sscanf(line, "# end frames %lu all_hash %llx audio_hash %llx", frames, all, audio) == 3)
+                return 0;
+        }
+        i += len + 1u;
+    }
+    return -1;
+}
+
+static int image_args(int argc, char **argv, int first, const char **image, const char **os_path, int *os_override,
+                      int *pal, const char **resume, const char **extra, int nextra, const char *extra_val[],
+                      int *flags, const char **flag_names, int nflags)
+{
+    int k, j;
+    for (k = first; k < argc; k++) {
+        int done = 0;
+        if (!strcmp(argv[k], "--os") && k + 1 < argc) {
+            *os_path = argv[++k];
+            *os_override = 1;
+            done = 1;
+        } else if (!strcmp(argv[k], "--pal")) {
+            *pal = 1;
+            done = 1;
+        } else if (!strcmp(argv[k], "--machine") && k + 1 < argc) {
+            machine_arg = argv[++k];
+            done = 1;
+        } else if (!strcmp(argv[k], "--resume") && k + 1 < argc) {
+            *resume = argv[++k];
+            done = 1;
+        }
+        for (j = 0; !done && j < nextra; j++)
+            if (!strcmp(argv[k], extra[j]) && k + 1 < argc) {
+                extra_val[j] = argv[++k];
+                done = 1;
+            }
+        for (j = 0; !done && j < nflags; j++)
+            if (!strcmp(argv[k], flag_names[j])) {
+                flags[j] = 1;
+                done = 1;
+            }
+        if (!done && argv[k][0] != '-' && *image == NULL) {
+            *image = argv[k];
+            done = 1;
+        }
+        if (!done)
+            return -1;
+    }
+    return *image == NULL ? -1 : 0;
+}
+
+/* The image, the machine (select_machine) and its OS image. */
+static int load_images(const char *image, const char **os_path, int os_override)
+{
+    int rc;
+    if (load_image(image))
+        return 1;
+    if ((rc = select_machine(machine_arg, os_override ? *os_path : NULL)) != 0)
+        return rc;
+    if (!os_override)
+        *os_path = os_default_path();
+    if (load_os(*os_path))
+        return 1;
+    if (strcmp(os_sha, os_pinned_sha()) != 0) {
+        char msg[128];
+        if (!os_override) {
+            fprintf(stderr, "sallyport: the OS image %s does not have the pinned SHA-256\n", *os_path);
+            return 1;
+        }
+        snprintf(msg, sizeof msg, "the OS image is not the pinned %s image (override)", os_pinned_name());
+        warn(msg);
+    }
+    return 0;
+}
+
+static int play_main(int argc, char **argv)
+{
+    static const char *extra[2] = {"--out", "--rec-out"};
+    static const char *flag_names[2] = {"--no-capture", "--run-in-background"};
+    const char *extra_val[2] = {".", NULL};
+    int flags[2] = {0, 0};
+    const char *image = NULL, *os_path = NULL, *resume = NULL, *max_env;
+    int os_override = 0, pal = 0, rc, k;
+    char dir[PATH_CAP], rec_path[PATH_CAP + 128], db_file[PATH_CAP + 128], probe[PATH_CAP + 8], help[PATH_CAP + 512];
+    const char *db_err = "";
+    unsigned long db_before = 0;
+    play_ctx c;
+    sp_host h;
+    FILE *f;
+    uint32_t i;
+
+    if (image_args(argc, argv, 2, &image, &os_path, &os_override, &pal, &resume, extra, 2, extra_val, flags,
+                   flag_names, 2) != 0)
+        return play_usage();
+    if ((rc = load_images(image, &os_path, os_override)) != 0)
+        return rc;
+    if (resume != NULL && (rc = load_resume(resume, 0)) != 0)
+        return rc;
+    if (make_abs(extra_val[0], dir, sizeof dir) != 0) {
+        fprintf(stderr, "sallyport: the output folder path is too long\n");
+        return 2;
+    }
+    if (SP_MKDIR(dir) != 0 && errno != EEXIST) {
+        fprintf(stderr, "sallyport: cannot make the folder %s\n", dir);
+        return 1;
+    }
+    if (extra_val[1] != NULL) {
+        if (make_abs(extra_val[1], rec_path, sizeof rec_path) != 0) {
+            fprintf(stderr, "sallyport: the recording path is too long\n");
+            return 2;
+        }
+    } else {
+        for (k = 1; k < 1000; k++) {
+            snprintf(rec_path, sizeof rec_path, "%s/play-%s-%d.rec", dir, image_sha, k);
+            f = fopen(rec_path, "r");
+            if (f == NULL)
+                break;
+            fclose(f);
+        }
+    }
+    if (!flags[0]) {
+        snprintf(probe, sizeof probe, "%s/x", dir);
+        if (db_path_for(probe, db_file, sizeof db_file) != 0) {
+            fprintf(stderr, "sallyport: cannot make the capture database folder in %s\n", dir);
+            return 1;
+        }
+        k = sp_capdb_load(&db, db_file, image_sha, os_sha, &db_err);
+        if (k < 0) {
+            fprintf(stderr, "sallyport: capture database %s: %s. The tool does not change or delete it.\n", db_file,
+                    db_err);
+            return 1;
+        }
+        db_before = sp_capdb_seen(&db);
+        printf("capture database: %s (%lu instruction addresses)\n", db_file, db_before);
+    }
+
+    memset(&c, 0, sizeof c);
+    c.pal = pal;
+    c.capture = !flags[0];
+    c.top = ram_top();
+    snprintf(help, sizeof help,
+             "sallyport play: the development emulator (capture %s). Image SHA-256: %s\n"
+             "Machine: Atari 800, %s. The session goes into %s when you quit.",
+             c.capture ? "on" : "off", image_sha, pal ? "PAL" : "NTSC", rec_path);
+    memset(&h, 0, sizeof h);
+    h.pal = pal;
+    h.help = help;
+    h.allow_restart = 0; /* a restart cannot go into a recording */
+    max_env = getenv("SALLYPORT_PLAY_FRAMES"); /* tests: stop after this count of frames */
+    h.max_frames = max_env != NULL ? strtoul(max_env, NULL, 10) : 0;
+    h.power_on = play_power_on;
+    h.run_frame = play_run_frame;
+    h.error = play_error;
+    h.frame_input = play_input;
+    h.ctx = &c;
+    printf("play: %s. Esc quits. F1 shows the keys.\n", image);
+    fflush(stdout);
+    SDL_SetMainReady();
+    rc = sp_platform_main(&m, "SallyPort play", flags[1] ? 0 : 1, &h);
+    m.bus.trace = NULL;
+    capturing = 0;
+
+    f = fopen(rec_path, "w");
+    if (f == NULL) {
+        fprintf(stderr, "sallyport: cannot write the recording %s\n", rec_path);
+        return 1;
+    }
+    fprintf(f, "# SallyPort input recording (media/rec.h): frame stick trig consol reset keys mods\n");
+    fprintf(f, "# made by sallyport play, capture %s, image sha256 %s\n", c.capture ? "on" : "off", image_sha);
+    if (have_resume)
+        fprintf(f, "# start: the snapshot of the report %s, frame %llu (replay with --resume)\n", resume_path,
+                (unsigned long long)resume_rep.frame);
+    else
+        fprintf(f, "# start: power-on\n");
+    for (i = 0; i < c.nev; i++) {
+        char line[96];
+        if (sally_rec_format(play_frame[i], &play_state[i], line, sizeof line) != 0)
+            fputs(line, f);
+    }
+    fprintf(f, "# end frames %lu all_hash %016llx audio_hash %016llx\n", c.frames_played, (unsigned long long)c.all,
+            (unsigned long long)c.audio);
+    if (fclose(f) != 0) {
+        fprintf(stderr, "sallyport: write error on %s\n", rec_path);
+        return 1;
+    }
+    printf("recording: %s (%lu frames, %u input changes%s)\n", rec_path, c.frames_played, c.nev,
+           c.full ? ", the event limit stopped the recording" : "");
+    printf("session hashes: all_hash %016llx audio_hash %016llx\n", (unsigned long long)c.all,
+           (unsigned long long)c.audio);
+    if (c.capture) {
+        runs_to_db(&run_db);
+        sp_capdb_merge(&db, &run_db);
+        if (sp_capdb_save(&db, db_file) != 0) {
+            fprintf(stderr, "sallyport: cannot write the capture database %s\n", db_file);
+            return 1;
+        }
+        printf("capture database: %lu instruction addresses before, %lu after\n", db_before, (unsigned long)sp_capdb_seen(&db));
+    }
+    return rc == 0 && c.full ? 1 : rc;
+}
+
+/* Replays a play recording in the development emulator and compares the
+ * hashes with the live session. */
+static int check_rec_main(int argc, char **argv)
+{
+    const char *image = NULL, *os_path = NULL, *resume = NULL, *recp = NULL;
+    static const char *extra[1] = {"--rec"};
+    const char *extra_val[1] = {NULL};
+    int os_override = 0, pal = 0, rc, dummy = 0;
+    unsigned long frames;
+    unsigned long long want_all, want_audio;
+    uint64_t all, audio;
+    size_t n = 0;
+    if (argc >= 4 && argv[3][0] != '-') {
+        /* sallyport check-rec IMAGE REC [...] */
+        image = argv[2];
+        recp = argv[3];
+        if (image_args(argc, argv, 4, &image, &os_path, &os_override, &pal, &resume, extra, 1, extra_val, &dummy,
+                       NULL, 0) != 0)
+            return play_usage();
+    } else {
+        return play_usage();
+    }
+    if ((rc = load_images(image, &os_path, os_override)) != 0)
+        return rc;
+    if (sally_media_read_file(recp, (uint8_t *)rec_text, sizeof rec_text, sizeof rec_text, &n) != SALLY_MEDIA_OK ||
+        rec_end_line(rec_text, n, &frames, &want_all, &want_audio) != 0) {
+        fprintf(stderr, "sallyport: %s is not a play recording with an '# end' line\n", recp);
+        return 1;
+    }
+    if (load_rec(recp, &rec_buf) != 0)
+        return 1;
+    if (resume != NULL && (rc = load_resume(resume, frames)) != 0)
+        return rc;
+    if (interp_run(&rec_buf, pal, 0, have_resume, frames, &all, &audio) != 0)
+        return 1;
+    printf("frames %lu all_hash %016llx audio_hash %016llx\n", frames, (unsigned long long)all,
+           (unsigned long long)audio);
+    if (all != want_all || audio != want_audio) {
+        printf("check-rec: different from the live session (all_hash %016llx audio_hash %016llx)\n", want_all,
+               want_audio);
+        return 3;
+    }
+    printf("check-rec: same as the live session\n");
+    return 0;
+}
+
+
+/* ---- Batch item (FR-05, TC-05 levels a and b, TC-08) --------------------- */
+
+/* Level b: from power-on with no input, the frame hash stops its changes
+ * or starts a cycle (ARCHITECTURE section 13). The test: for a period p of
+ * 1 to 64 frames, each of the last max(60, 2p) frames has the hash of the
+ * frame p frames before it, and the frame has 2 or more pixel values (a
+ * blank screen is not a first frame).
+ * A second rule is for attract modes that move all the time (Asteroids and
+ * Galaxian of the MVP set): for 60 frames, playfield DMA is on, and the
+ * display list address and its first 64 bytes do not change, on frames
+ * with 2 or more pixel values. Then the screen of the title is set up, and
+ * only its content moves. */
+#define LEVEL_B_FRAMES 3600ul
+#define LEVEL_B_WINDOW 60u
+#define LEVEL_B_PERIOD 64u
+
+static int fb_two_values(void)
+{
+    unsigned row, x;
+    uint8_t v = m.gtia.fb[0][24];
+    for (row = 0; row < SALLY_FB_H; row++)
+        for (x = 24; x < 360u; x++)
+            if (m.gtia.fb[row][x] != v)
+                return 1;
+    return 0;
+}
+
+/* Returns the frame count to the stable frame, or 0 with the cause. */
+static unsigned long level_b(char *why, size_t cap)
+{
+    static uint64_t h[256];
+    unsigned long f, dl_same = 0;
+    uint64_t dl_prev = 0;
+    alog.steps = steps;
+    alog.cap = sizeof steps / sizeof steps[0];
+    alog.count = 0;
+    alog.lost = 0;
+    m.pokey.audio = &alog;
+    if (machine_on(&m, 0, capture_reset) != 0) {
+        snprintf(why, cap, "power-on failed");
+        return 0;
+    }
+    sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    capturing = 0;
+    for (f = 0; f < LEVEL_B_FRAMES; f++) {
+        uint64_t hf = FNV_INIT;
+        unsigned row, p;
+        sally_machine_run_frame(&m, run_step);
+        alog.count = 0;
+        if (m.cpu.halted) {
+            snprintf(why, cap, "the CPU stopped (KIL) at $%04X in frame %lu", (unsigned)m.cpu.pc, f);
+            return 0;
+        }
+        for (row = 0; row < SALLY_FB_H; row++)
+            hf = fnv(hf, &m.gtia.fb[row][24], 336);
+        h[f & 255u] = hf;
+        if ((m.antic.dmactl & 3u) != 0 && fb_two_values()) {
+            uint64_t hd = fnv(FNV_INIT, &m.antic.dlist, sizeof m.antic.dlist);
+            unsigned k;
+            for (k = 0; k < 64u; k++) {
+                uint8_t v = sally_bus_peek(&m.bus, (uint16_t)(m.antic.dlist + k));
+                hd = fnv(hd, &v, 1);
+            }
+            dl_same = (dl_same && hd == dl_prev) ? dl_same + 1u : 1u;
+            dl_prev = hd;
+            if (dl_same >= LEVEL_B_WINDOW)
+                return f + 1u;
+        } else {
+            dl_same = 0;
+        }
+        for (p = 1; p <= LEVEL_B_PERIOD; p++) {
+            unsigned w = 2u * p > LEVEL_B_WINDOW ? 2u * p : LEVEL_B_WINDOW, i;
+            if (f + 1u < (unsigned long)(w + p))
+                continue;
+            for (i = 0; i < w; i++)
+                if (h[(f - i) & 255u] != h[(f - i - p) & 255u])
+                    break;
+            if (i == w && fb_two_values())
+                return f + 1u;
+        }
+    }
+    snprintf(why, cap, "no stable frame in %lu frames with no input", LEVEL_B_FRAMES);
+    return 0;
+}
+
+/* The class of TC-05 and BC-03 from the CART header type: 1 and 2 are
+ * the standard 8K and 16K cartridges; the XEGS types of the CART format. */
+static const char *cart_class(const uint8_t *d, size_t n)
+{
+    static const unsigned xegs[] = {12, 13, 14, 23, 24, 25, 33, 34, 35, 36, 37, 38};
+    unsigned type, i;
+    if (n < 16u)
+        return "other cartridge";
+    type = ((unsigned)d[4] << 24) | ((unsigned)d[5] << 16) | ((unsigned)d[6] << 8) | d[7];
+    if (type == 1u || type == 2u)
+        return "standard cartridge";
+    for (i = 0; i < sizeof xegs / sizeof xegs[0]; i++)
+        if (type == xegs[i])
+            return "XEGS cartridge";
+    return "other cartridge";
+}
+
+/* sallyport batch-item DIR INDEX FRAMES [keep]: one image of a batch
+ * (tool/batch.c). It writes DIR/items/NNNNN.row. */
+static int batch_item_main(int argc, char **argv)
+{
+    char list[PATH_CAP + 32], image_path[PATH_CAP], rel[PATH_CAP], rowp[PATH_CAP + 32], outp[PATH_CAP + 32];
+    char self[PATH_CAP], cmd[4 * PATH_CAP], buf[4 * PATH_CAP + 8], line[512], last_err[200] = "";
+    char cls[32] = "-", mach[32] = "-", level[4] = "-", port_r[16] = "not run", tc04[64] = "not run";
+    char sha[65] = "-", detail[256] = "";
+    const char *fail = NULL, *dir;
+    unsigned long idx, frames, lb;
+    unsigned same = 0, total = 0, missed = 0;
+    int keep, wrote = 0, cosim_pass = 0, rc, b_failed = 0;
+    sally_media_err e;
+    sally_media_format fmt;
+    FILE *p, *o;
+    if (argc < 5)
+        return usage();
+    dir = argv[2];
+    idx = strtoul(argv[3], NULL, 10);
+    frames = strtoul(argv[4], NULL, 10);
+    keep = argc > 5 && strcmp(argv[5], "keep") == 0;
+    if (frames == 0 || frames > 36000ul || !sp_batch_cmd_safe(dir) || strlen(dir) > 700u)
+        return usage();
+    snprintf(list, sizeof list, "%s/batch_list.txt", dir);
+    snprintf(rowp, sizeof rowp, "%s/items/%05lu.row", dir, idx);
+    snprintf(outp, sizeof outp, "%s/items/%05lu", dir, idx);
+    if (sp_batch_list_get(list, idx, image_path, sizeof image_path, rel, sizeof rel) != 0) {
+        snprintf(rel, sizeof rel, "?");
+        fail = SP_FAIL_UNCLASSIFIED;
+        snprintf(detail, sizeof detail, "the list has no usable path for this index");
+        goto row;
+    }
+    printf("image %lu: %s\n", idx, rel);
+
+    /* Level a: parses and is classified (FR-02). */
+    e = sally_media_read_file(image_path, img_buf, sizeof img_buf, sizeof img_buf, &img_len);
+    if (e != SALLY_MEDIA_OK) {
+        snprintf(cls, sizeof cls, "unknown");
+        fail = SP_FAIL_BAD_IMAGE;
+        snprintf(detail, sizeof detail, "%s", sally_media_error(e));
+        goto row;
+    }
+    sp_sha256_hex(img_buf, img_len, sha);
+    fmt = sally_media_detect(img_buf, img_len);
+    if (fmt == SALLY_FMT_ATR || fmt == SALLY_FMT_CAS) {
+        snprintf(cls, sizeof cls, "%s", fmt == SALLY_FMT_ATR ? "ATR" : "CAS");
+        fail = SP_FAIL_OUT_OF_SCOPE;
+        snprintf(detail, sizeof detail, "%s images are not in scope at v0.3", cls);
+        goto row;
+    }
+    if (fmt == SALLY_FMT_XEX) {
+        snprintf(cls, sizeof cls, "XEX");
+        e = sally_xex_parse(img_buf, img_len, &xex);
+    } else {
+        snprintf(cls, sizeof cls, "%s",
+                 fmt == SALLY_FMT_CART ? cart_class(img_buf, img_len)
+                 : fmt == SALLY_FMT_RAW ? "standard cartridge"
+                                        : "unknown");
+        e = sally_cart_parse(img_buf, img_len, &cart);
+    }
+    if (e != SALLY_MEDIA_OK) {
+        fail = (e == SALLY_MEDIA_ESIZE || e == SALLY_MEDIA_ETYPE || e == SALLY_MEDIA_ESEGS) ? SP_FAIL_UNSUPPORTED
+                                                                                           : SP_FAIL_BAD_IMAGE;
+        snprintf(detail, sizeof detail, "%s", sally_media_error(e));
+        goto row;
+    }
+    if (load_image(image_path) != 0) {
+        fail = SP_FAIL_DEFECT;
+        snprintf(detail, sizeof detail, "the second load of the image did not succeed");
+        goto row;
+    }
+    if (select_machine(NULL, NULL) != 0) {
+        fail = SP_FAIL_UNSUPPORTED;
+        snprintf(detail, sizeof detail, "no machine model for this image");
+        goto row;
+    }
+    snprintf(mach, sizeof mach, "%s", machine_xl ? "XL 64K" : "800 48K");
+    if (load_os(os_default_path()) != 0) {
+        fail = SP_FAIL_DEFECT;
+        snprintf(detail, sizeof detail, "the OS image did not load");
+        goto row;
+    }
+    snprintf(level, sizeof level, "a");
+
+    /* Level b: loads and gets to a stable first frame. */
+    lb = level_b(detail, sizeof detail);
+    if (lb) {
+        snprintf(level, sizeof level, "b");
+        printf("level b at frame %lu\n", lb);
+    } else {
+        fail = SP_FAIL_UNCLASSIFIED;
+        b_failed = 1;
+        printf("level b not reached: %s\n", detail);
+    }
+    fflush(stdout);
+
+    /* The port and TC-04 (a port with short runs). The image path goes
+     * through the list file, not the command line. */
+    if (sp_batch_self_path(argv[0], self, sizeof self) != 0 || !sp_batch_cmd_safe(self)) {
+        if (fail == NULL) {
+            fail = SP_FAIL_DEFECT;
+            snprintf(detail, sizeof detail, "the tool path is not usable on a command line");
+        }
+        goto row;
+    }
+    snprintf(cmd, sizeof cmd,
+             "\"%s\" port --image-list \"%s\" --image-index %lu --out \"%s\" --frames %lu --random-runs 1 2>&1", self,
+             list, idx, outp, frames);
+    p = open_cmd(cmd, buf, sizeof buf);
+    if (p == NULL) {
+        rc = -1;
+    } else {
+        while (fgets(line, sizeof line, p) != NULL) {
+            char *nl = strchr(line, '\n');
+            size_t ln;
+            fputs(line, stdout);
+            if (nl)
+                *nl = 0;
+            ln = strlen(line);
+            if (strncmp(line, "wrote ", 6) == 0)
+                wrote = 1;
+            else if (strcmp(line, "co-simulation: pass") == 0)
+                cosim_pass = 1;
+            else if (strncmp(line, "sallyport: ", 11) == 0)
+                snprintf(last_err, sizeof last_err, "%.190s", line + 11);
+            else if (strncmp(line, "  ", 2) == 0 && line[2] != ' ' && ln > 27u) {
+                const char *res = line + 27;
+                total++;
+                if (strcmp(res, "same") == 0)
+                    same++;
+                else if (strncmp(res, "missed code", 11) == 0)
+                    missed++;
+            }
+        }
+        rc = SP_PCLOSE(p);
+    }
+    if (wrote) {
+        snprintf(port_r, sizeof port_r, "ok");
+        if (cosim_pass && total && same == total)
+            snprintf(tc04, sizeof tc04, "pass %u/%u", same, total);
+        else
+            snprintf(tc04, sizeof tc04, "fail %u/%u", same, total);
+    } else {
+        snprintf(port_r, sizeof port_r, "failed");
+    }
+    /* TC-08: one class for each title. A port or TC-04 failure has a
+     * known cause, so it replaces the "not classified" of level b. */
+    if (fail == NULL || b_failed) {
+        char b_why[256];
+        snprintf(b_why, sizeof b_why, "%s", b_failed ? detail : "");
+        if (!wrote) {
+            fail = SP_FAIL_DEFECT;
+            snprintf(detail, sizeof detail, "port: %.150s (exit %d)%s%.80s", last_err[0] ? last_err : "no executable",
+                     rc, b_why[0] ? "; level b: " : "", b_why);
+        } else if (!(cosim_pass && total && same == total)) {
+            fail = missed ? SP_FAIL_MISSED : SP_FAIL_DEFECT;
+            snprintf(detail, sizeof detail, "co-simulation: %u of %u runs same, %u missed-code stops%s%.80s", same,
+                     total, missed, b_why[0] ? "; level b: " : "", b_why);
+        }
+    }
+    if (!keep) {
+        char w[PATH_CAP + 40];
+        remove(outp);
+        snprintf(w, sizeof w, "%s.work", outp);
+        sp_batch_rm_dir(w);
+    }
+
+row:
+    sp_batch_field(rel);
+    sp_batch_field(detail);
+    o = fopen(rowp, "w");
+    if (o == NULL) {
+        fprintf(stderr, "sallyport: cannot write %s\n", rowp);
+        return 1;
+    }
+    if (fail == NULL)
+        fail = SP_FAIL_NONE;
+    fprintf(o, "%lu\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, rel, sha, cls, mach, level, port_r, tc04, fail,
+            detail[0] ? detail : "-", sally_version());
+    fclose(o);
+    printf("row: %s %s %s %s %s\n", level, port_r, tc04, fail, detail);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *image = NULL, *out_arg = NULL, *os_path = NULL, *target = NULL, *resume_arg = NULL;
+    const char *list_arg = NULL;
+    static char list_image[PATH_CAP], list_rel[PATH_CAP];
+    unsigned long list_index = 0;
+    const char *user_rec[MAX_RUNS];
+    unsigned nrec = 0, i, random_runs = 4;
+    unsigned long frames = 18000, seed = 1;
+    int pal = 0, verify = 1, scan = 1, linux_target, os_override = 0, cosim_ok = 1;
+    char out[PATH_CAP], work[PATH_CAP], path[PATH_CAP + 64], gen_c[PATH_CAP + 64], rsp[PATH_CAP + 64];
+    char txt[PATH_CAP + 64], json[PATH_CAP + 64], name[48], msg[256], db_path[PATH_CAP + 128];
+    const char *db_err = "";
+    unsigned long db_before;
+    report_info ri;
+    unsigned long added, scanned = 0, ram_scanned = 0, conflicts = 0, rom_seen = 0, ram_seen = 0;
+    unsigned a;
+    int k;
+
+    if (argc >= 2 && strcmp(argv[1], "play") == 0)
+        return play_main(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "check-rec") == 0)
+        return check_rec_main(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "batch") == 0) {
+        char self[PATH_CAP];
+        if (sp_batch_self_path(argv[0], self, sizeof self) != 0) {
+            fprintf(stderr, "sallyport: batch: the path of the tool is not available\n");
+            return 1;
+        }
+        return sp_batch_main(argc, argv, self, SDL_GetNumLogicalCPUCores());
+    }
+    if (argc >= 2 && strcmp(argv[1], "batch-item") == 0)
+        return batch_item_main(argc, argv);
+    if (argc >= 3 && strcmp(argv[1], "machine") == 0) {
+        /* sallyport machine IMAGE [--machine 800|xl] [--os FILE]: the machine
+         * selection only (FR-25b). */
+        int dummy = 0;
+        if (image_args(argc, argv, 2, &image, &os_path, &os_override, &pal, &resume_arg, NULL, 0, NULL, &dummy, NULL,
+                       0) != 0)
+            return usage();
+        if (load_image(image))
+            return 1;
+        return select_machine(machine_arg, os_override ? os_path : NULL);
+    }
+    if (argc < 2 || strcmp(argv[1], "port") != 0) {
+        play_usage();
+        return usage();
+    }
+    for (k = 2; k < argc; k++) {
+        if ((!strcmp(argv[k], "--cart") || !strcmp(argv[k], "--image")) && k + 1 < argc)
+            image = argv[++k];
+        else if (!strcmp(argv[k], "--os") && k + 1 < argc) {
+            os_path = argv[++k];
+            os_override = 1;
+        } else if (!strcmp(argv[k], "--out") && k + 1 < argc)
+            out_arg = argv[++k];
+        else if (!strcmp(argv[k], "--target") && k + 1 < argc)
+            target = argv[++k];
+        else if (!strcmp(argv[k], "--pal"))
+            pal = 1;
+        else if (!strcmp(argv[k], "--machine") && k + 1 < argc)
+            machine_arg = argv[++k];
+        else if (!strcmp(argv[k], "--ntsc"))
+            pal = 0;
+        else if (!strcmp(argv[k], "--rec") && k + 1 < argc && nrec < MAX_RUNS - 8u)
+            user_rec[nrec++] = argv[++k];
+        else if (!strcmp(argv[k], "--frames") && k + 1 < argc)
+            frames = strtoul(argv[++k], NULL, 10);
+        else if (!strcmp(argv[k], "--random-runs") && k + 1 < argc)
+            random_runs = (unsigned)strtoul(argv[++k], NULL, 10);
+        else if (!strcmp(argv[k], "--seed") && k + 1 < argc)
+            seed = strtoul(argv[++k], NULL, 10);
+        else if (!strcmp(argv[k], "--no-rom-scan"))
+            scan = 0;
+        else if (!strcmp(argv[k], "--no-verify"))
+            verify = 0;
+        else if (!strcmp(argv[k], "--resume-capture") && k + 1 < argc)
+            resume_arg = argv[++k];
+        else if (!strcmp(argv[k], "--image-list") && k + 1 < argc)
+            list_arg = argv[++k];
+        else if (!strcmp(argv[k], "--image-index") && k + 1 < argc)
+            list_index = strtoul(argv[++k], NULL, 10);
+        else if (argv[k][0] != '-' && image == NULL)
+            image = argv[k];
+        else
+            return usage();
+    }
+#ifdef _WIN32
+    if (target == NULL)
+        target = "windows";
+#else
+    if (target == NULL)
+        target = "linux";
+#endif
+    if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0)
+        return usage();
+    linux_target = strcmp(target, "linux") == 0;
+#ifdef _WIN32
+    if (linux_target) {
+        fprintf(stderr, "sallyport: a Linux output must be built on a Linux host at v0.2 (FR-04 is v0.4)\n");
+        return 2;
+    }
+#else
+    if (!linux_target) {
+        fprintf(stderr, "sallyport: a Windows output must be built on a Windows host at v0.2 (FR-04 is v0.4)\n");
+        return 2;
+    }
+#endif
+    if (list_arg != NULL) {
+        /* --image-list FILE --image-index N: the image path from a batch
+         * list file (tool/batch.c), not from the command line. */
+        if (image != NULL ||
+            sp_batch_list_get(list_arg, list_index, list_image, sizeof list_image, list_rel, sizeof list_rel) != 0) {
+            fprintf(stderr, "sallyport: --image-list: no usable entry %lu\n", list_index);
+            return 2;
+        }
+        image = list_image;
+    }
+    if (image == NULL || frames == 0 || frames > 1000000ul || random_runs > 8u)
+        return usage();
+    if (out_arg != NULL) {
+        if (strlen(out_arg) > 900)
+            return usage();
+        if (make_abs(out_arg, out, sizeof out) != 0) {
+            fprintf(stderr, "sallyport: the output path is too long\n");
+            return 2;
+        }
+    } else {
+        char rel[96];
+        default_out(image, rel, sizeof rel, linux_target);
+        if (make_abs(rel, out, sizeof out) != 0) {
+            fprintf(stderr, "sallyport: the output path is too long\n");
+            return 2;
+        }
+    }
+    if (load_image(image))
+        return 1;
+    if ((k = select_machine(machine_arg, os_override ? os_path : NULL)) != 0)
+        return k;
+    if (!os_override)
+        os_path = os_default_path();
+    if (load_os(os_path))
+        return 1;
+    if (is_xex && xex.trailing) {
+        snprintf(msg, sizeof msg, "the XEX file has %zu bytes after the last segment; the load ignores them",
+                 xex.trailing);
+        warn(msg);
+    }
+    if (strcmp(os_sha, os_pinned_sha()) != 0) {
+        if (!os_override) {
+            fprintf(stderr, "sallyport: the OS image %s does not have the pinned SHA-256\n", os_path);
+            return 1;
+        }
+        snprintf(msg, sizeof msg, "the OS image is not the pinned %s image (override)", os_pinned_name());
+        warn(msg);
+    } else if (os_override) {
+        os_override = 0; /* the same image as the default */
+    }
+    if (pal)
+        warn("PAL override: the machine runs at the PAL frame rate (49.86 Hz)");
+    if (resume_arg != NULL && (k = load_resume(resume_arg, frames)) != 0)
+        return k;
+
+    if (snprintf(work, sizeof work, "%s.work", out) >= (int)sizeof work) {
+        fprintf(stderr, "sallyport: the output path is too long\n");
+        return 2;
+    }
+    if (SP_MKDIR(work) != 0 && errno != EEXIST) {
+        fprintf(stderr, "sallyport: cannot make the folder %s\n", work);
+        return 1;
+    }
+    /* FR-48: the capture database of this image, read before the runs. */
+    if (db_path_for(out, db_path, sizeof db_path) != 0) {
+        fprintf(stderr, "sallyport: cannot make the capture database folder for %s\n", out);
+        return 1;
+    }
+    k = sp_capdb_load(&db, db_path, image_sha, os_sha, &db_err);
+    if (k < 0) {
+        fprintf(stderr, "sallyport: capture database %s: %s. The tool does not change or delete it. "
+                        "Move it away to start a new database.\n", db_path, db_err);
+        return 1;
+    }
+    db_before = sp_capdb_seen(&db);
+    printf("capture database: %s (%s, %lu instruction addresses, %lu merges)\n", db_path,
+           k == 1 ? "new" : "read", db_before, (unsigned long)db.merges);
+
+    /* The runs: attract mode, scripted input, user recordings, seeded
+     * random input (capture), then one more seeded recording that the
+     * capture does not see (co-simulation only, TC-04). */
+    add_run("attract", NULL, 1);
+    snprintf(path, sizeof path, "%s/scripted.rec", work);
+    if (write_rec(path, 0, 0, 0, frames))
+        return 1;
+    add_run("scripted", path, 1);
+    for (i = 0; i < nrec; i++) {
+        char abs_rec[PATH_CAP];
+        if (make_abs(user_rec[i], abs_rec, sizeof abs_rec) != 0) {
+            fprintf(stderr, "sallyport: the recording path %s is too long\n", user_rec[i]);
+            return 2;
+        }
+        snprintf(name, sizeof name, have_resume ? "resume, recording %u" : "recording %u", i + 1u);
+        add_run(name, abs_rec, 1);
+        runs[nruns - 1u].resume = have_resume;
+    }
+    if (have_resume && nrec == 0) {
+        add_run("resume, no input", NULL, 1);
+        runs[nruns - 1u].resume = 1;
+        snprintf(path, sizeof path, "%s/resume_random.rec", work);
+        if (write_rec(path, 1, (uint32_t)(seed + 2000003u), (unsigned long)resume_rep.frame, frames))
+            return 1;
+        add_run("resume, random input", path, 1);
+        runs[nruns - 1u].resume = 1;
+    }
+    for (i = 0; i < random_runs; i++) {
+        snprintf(path, sizeof path, "%s/random_%u.rec", work, i + 1u);
+        if (write_rec(path, 1, (uint32_t)(seed + i * 7919u), 0, frames))
+            return 1;
+        snprintf(name, sizeof name, "random %u", i + 1u);
+        add_run(name, path, 1);
+    }
+    snprintf(path, sizeof path, "%s/extra.rec", work);
+    if (write_rec(path, 1, (uint32_t)(seed + 1000003u), 0, frames))
+        return 1;
+    add_run("extra (not captured)", path, 0);
+
+    printf("capture: %u runs of %lu frames\n", nruns - 1u, frames);
+    fflush(stdout);
+    for (i = 0; i < nruns; i++) {
+        sally_rec *r = NULL;
+        if (runs[i].rec_path[0]) {
+            if (load_rec(runs[i].rec_path, &rec_buf))
+                return 1;
+            r = &rec_buf;
+        }
+        if (interp_run(r, pal, runs[i].capture, runs[i].resume, frames, &runs[i].all, &runs[i].audio))
+            return 1;
+        if (i == 0)
+            memcpy(ram_snap, m.bus.ram, sizeof ram_snap);
+    }
+    runs_to_db(&run_db);
+    sp_capdb_merge(&db, &run_db);
+    db_to_capture(&db);
+    if (sp_capdb_save(&db, db_path) != 0) {
+        fprintf(stderr, "sallyport: cannot write the capture database %s\n", db_path);
+        return 1;
+    }
+    added = rom_flow(&m.bus);
+    if (scan)
+        scanned = rom_scan(&m.bus);
+    if (scan && is_xex)
+        ram_scanned = ram_scan(&m.bus);
+    for (a = 0; a < 65536u; a++) {
+        if (seen[a] == 1 && m.bus.page_kind[a >> 8] == SALLY_PAGE_ROM)
+            rom_seen++;
+        else if (seen[a] == 1)
+            ram_seen++;
+        conflicts += conflict[a];
+    }
+    printf("captured %lu ROM and %lu RAM instruction addresses, %lu more from the ROM flow, %lu from the ROM scan, "
+           "%lu from the RAM scan\n",
+           rom_seen, ram_seen, added, scanned, ram_scanned);
+    if (conflicts) {
+        snprintf(msg, sizeof msg, "%lu RAM addresses had more than one opcode; they are not translated (v0.4)",
+                 conflicts);
+        warn(msg);
+    }
+    if (io_steps) {
+        snprintf(msg, sizeof msg, "%lu CPU steps at I/O addresses were not translated", io_steps);
+        warn(msg);
+    }
+
+    snprintf(path, sizeof path, "%s/capture.txt", work);
+    if (write_capture_data(path))
+        return 1;
+    snprintf(gen_c, sizeof gen_c, "%s/game.c", work);
+    snprintf(rsp, sizeof rsp, "%s/link.rsp", work);
+    if (generate(gen_c, pal))
+        return 1;
+    if (compile(gen_c, out, rsp, linux_target))
+        return 1;
+    printf("wrote %s\n", out);
+
+    if (verify) {
+        printf("co-simulation (TC-04): %u runs\n", nruns);
+        fflush(stdout);
+        for (i = 0; i < nruns; i++) {
+            verify_run(out, &runs[i], frames);
+            printf("  %-24s %s\n", runs[i].name, runs[i].result);
+            if (strcmp(runs[i].result, "same") != 0)
+                cosim_ok = 0;
+        }
+        if (!cosim_ok)
+            warn("co-simulation did not pass for each run (see the run list)");
+    }
+
+    memset(&ri, 0, sizeof ri);
+    ri.image_path = image;
+    ri.out = out;
+    ri.target = target;
+    ri.os_path = os_path;
+    ri.pal = pal;
+    ri.os_override = os_override;
+    ri.verified = verify;
+    ri.frames = frames;
+    ri.rom_seen = rom_seen;
+    ri.ram_seen = ram_seen;
+    ri.rom_flow_added = added;
+    ri.rom_scan_added = scanned;
+    ri.ram_scan_added = ram_scanned;
+    ri.conflicts = conflicts;
+    ri.db_path = db_path;
+    ri.db_before = db_before;
+    ri.db_after = sp_capdb_seen(&db);
+    ri.db_merges = db.merges;
+    snprintf(txt, sizeof txt, "%s.report.txt", out);
+    snprintf(json, sizeof json, "%s.report.json", out);
+    if (write_report(&ri, txt, json, cosim_ok)) {
+        fprintf(stderr, "sallyport: cannot write the report\n");
+        return 1;
+    }
+    printf("report: %s\n", txt);
+    printf("co-simulation: %s\n", !verify ? "not run" : cosim_ok ? "pass" : "FAIL");
+    return verify && !cosim_ok ? 3 : 0;
+}
