@@ -9,7 +9,11 @@ set(SALLY_ATARI800_BUILD "${_sally_a8_build}"
     CACHE PATH "atari800 7.2.1 libatari800 build folder")
 set(SALLY_ATARI800_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/atari800-7.2.1/src"
     CACHE PATH "atari800 7.2.1 source folder (for libatari800.h)")
-if(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI800_SRC}/libatari800/libatari800.h")
+if(MSVC)
+  # The libatari800 archive is a zig cc (MinGW) build, and wrap_symbol.cmake
+  # uses the 'ar x' command, which lib.exe does not have. Use a zig preset.
+  message(STATUS "sp_oracle: not built with MSVC (use a zig preset for TC-03)")
+elseif(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI800_SRC}/libatari800/libatari800.h")
   add_executable(sp_oracle sp_oracle.c)
   # SYSTEM: the atari800 header has no prototypes; its warnings are not ours.
   target_include_directories(sp_oracle SYSTEM PRIVATE "${SALLY_ATARI800_SRC}/libatari800")

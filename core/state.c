@@ -315,10 +315,12 @@ int sally_state_load(sally_machine *m, const uint8_t *buf, size_t len, const cha
         sally_bus_clock_fn clock = m->bus.clock;
         void *clock_ctx = m->bus.clock_ctx;
         const uint8_t *xl_os = m->bus.xl_os, *xl_basic = m->bus.xl_basic, *xl_cart = m->bus.xl_cart;
-        memcpy(page_rom, m->bus.page_rom, sizeof page_rom);
+        /* The (void *) casts stop MSVC C4090: the elements are pointers to
+           const bytes, not const pointers. */
+        memcpy((void *)page_rom, m->bus.page_rom, sizeof page_rom);
         memcpy(io, m->bus.io, sizeof io);
         memcpy(&m->bus, blk[B_BUS], sizeof m->bus);
-        memcpy(m->bus.page_rom, page_rom, sizeof page_rom);
+        memcpy((void *)m->bus.page_rom, page_rom, sizeof page_rom);
         memcpy(m->bus.io, io, sizeof io);
         m->bus.trace = trace;
         m->bus.trace_cap = trace_cap;
