@@ -168,6 +168,16 @@ The tool does these steps:
 
 A port takes approximately 4 to 12 minutes. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--random-runs K`, `--seed S`, `--no-rom-scan` and `--no-verify`.
 
+### Games that need the Atari OS
+
+Some games read RAM that they do not clear. After the boot, AltirraOS can write values in that RAM that the Atari OS does not write. Port these games with `--os` and an Atari OS-B image that you supply. Do this on Windows and on Linux.
+
+| Game | Problem with AltirraOS | Command |
+|---|---|---|
+| Ms. Pac-Man (1983)(Atari).xex | Each game starts with two players, and SELECT does not change this. The game does not clear `$71` (players). AltirraOS writes `$BC` there at boot. | `sallyport port <image> --out <folder>/mspacman.exe --os <Atari OS-B image>` |
+
+To make sure that a port used the correct OS, read the `OS` and `overrides` lines in the port report.
+
 Keys in the executable (F1 shows them):
 
 | Key | Function |
