@@ -25,7 +25,7 @@ Definitions used below:
 
 | ID | Criterion | Threshold | Window |
 |----|-----------|-----------|--------|
-| BC-01 | One command ports a supported title with no manual configuration. | 100% of the MVP reference set (at v0.3) and of the Scale reference set (at v1.0) ports with `sallyport port <image>` and the default configuration. An OS-B title can use an OS that the user supplies (FR-34), and the port report records this. | MVP v0.3, Scale |
+| BC-01 | One command ports a supported title with no manual configuration. | 100% of the MVP reference set (at v0.3, but decision 23 removed it from the v0.3 gate) and of the Scale reference set (at v1.0) ports with `sallyport port <image>` and the default configuration. An OS-B title can use an OS that the user supplies (FR-34), and the port report records this. | MVP v0.3, Scale |
 | BC-02 | The owner plays a ported title and judges that it plays like the original. | The owner plays each reference title for 10 minutes on each OS and records "same as original" or a defect for each title. 18 of 20 "same", 0 defects open in the core. | Scale |
 | BC-03 | The corpus works, not only a demonstration set. | For each compatibility class, the share of unique titles in that class that get to TC-05 level e (standard cartridge 95%, XEX 90%, k-file ATR 80%, XEGS cartridge 80%). Bootable ATR, DOS-file ATR, CAS, BASIC and OS-B get a measured baseline at their milestone and a target for the next release. Each denominator does not include bad-dump titles or titles in classes that are not in scope at this time, and the project counts them independently. Until all classes are in scope, the full-corpus percentage is for information only. | For each milestone, v1.0 for the classes with a percentage target |
 | BC-04 | The enhanced picture is visibly better. | For each reference title, the owner compares stage 1 and stage 2 screenshots side by side with the original-resolution picture and records "better", "same" or "worse". 15 of 20 "better" for stage 2. | vNext |
@@ -78,6 +78,8 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-30 | Warnings | A build with each compiler that is available (zig cc, gcc, clang, MSVC). zig cc is the fallback. The gate fails only if no compiler is available. 0 warnings is the target, and a warning does not block (decision 17). | MVP |
 | TC-31 | Mismatch data | Each oracle mismatch writes the two frames, a difference image and the two machine states (OR-03). A test that forces a mismatch does a check of this. | MVP |
 | TC-32 | Single instruction source | The interpreter and the translator build from one micro-op definition (MR-01). An inspection does a check of this at v0.1. From v0.2, TC-04 also does a check of it at each port. | MVP v0.1 |
+| TC-33 | Android determinism | On the test tablet, the ARM64 `--verify` program of each port gives the same `all_hash` and `audio_hash` as the development emulator, for each TC-04 run. | A1 |
+| TC-34 | Android play | The APK installs on the test tablet with adb. The owner plays it with the touch controls only, and the game runs at full speed with no audio interruptions that the owner can hear. | A1 |
 
 ---
 
@@ -105,6 +107,8 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-22 | Local test `hygiene` | Repository | 0 files | Each test run |
 | TC-30 | Build with each available compiler | Source tree | One compiler or more builds. 0 warnings is the target | Each test run |
 | TC-31 | `tests/forced_mismatch` | Homebrew title with a changed frame | Files written | Each test run |
+| TC-33 | ARM64 `--verify` on the tablet with adb | MVP reference cartridges, recordings of TC-04 | Same hashes, 0 differences | Each Android port |
+| TC-34 | Owner play session on the tablet | MVP reference cartridges | Owner reports that it operates | A1 gate |
 
 ---
 
@@ -118,6 +122,7 @@ Each requirement group maps to the criteria that prove it. A requirement with no
 | FR-02, FR-10 to FR-18 (formats) | TC-03, TC-05, TC-20, BC-03 |
 | FR-04 (cross-target build) | BC-05, TC-01 (Windows and Linux hashes agree) |
 | FR-05 (batch) | TC-05, TC-08, BC-03 |
+| FR-07, FR-56, FR-57, NFR-09 (Android, decision 22) | TC-33, TC-34 |
 | FR-20 (CPU) | TC-02 |
 | FR-21 to FR-25c (chips, memory models) | TC-03, TC-06 |
 | FR-26 (determinism) | TC-01 |

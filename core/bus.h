@@ -88,10 +88,11 @@ struct sally_bus {
     uint8_t data;   /* the last value on the data bus */
 
     /* Value of a read from an address that no device decodes.
-     * 0 (default): the last value on the data bus (floating bus, 400/800).
-     * 1: $FF (pulled-up bus). atari800 7.2.1 gives $FF for the 800; the oracle
-     * harness can set this. HRM 2.3 and Altirra 4.40 give the floating bus
-     * value, so the core uses 0 by default. */
+     * 0: the last value on the data bus (floating bus, 400/800).
+     * 1: $FF (pulled-up bus, 800XL). HRM 2.3: an XL has pull-up resistors on
+     * the data bus, and the 400/800 bus floats. The machine power-on sets 0
+     * for the 800 and 1 for the XL. atari800 7.2.1 gives $FF also for the
+     * 800; the oracle harness can set this. */
     uint8_t unmapped_ff;
 
     uint8_t ram[65536];

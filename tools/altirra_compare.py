@@ -27,8 +27,12 @@ directly, and Altirra through CPU hooks at the same instruction boundary
 (harness/altirra/sp_hook.inc, SP_XEX and SP_XEX_TABLE). Altirra runs with
 no cartridge and no disk. --roms is then the XEX folder of the corpus.
 
+With --smc (v0.4), the tool compares the XEX titles with run-time code of
+the v0.4 set in place of the 5 MVP XEX titles. --xl selects the titles that
+the machine probe gives the XL; without --xl, the titles on the 800.
+
 Usage: altirra_compare.py --build DIR --roms DIR [--frames N] [--only NAME]
-                          [--altirra DIR] [--timeout S] [--xl] [--xex]
+                          [--altirra DIR] [--timeout S] [--xl] [--xex] [--smc]
 Exit code: 0 if no frame differs, 1 if a frame differs or a run fails.
 """
 import argparse
@@ -55,6 +59,20 @@ XEX_REFERENCE = [
     ("starraiders", "S/Star Raiders (1979)(Atari).xex"),
     ("missilecommand", "M/Missile Command (1981)(Atari).xex"),
     ("boulderdash", "B/Boulder Dash (1984)(First Star Software).xex"),
+]
+
+# The v0.4 XEX titles with run-time code (code variants or code written after
+# execution, TC-13), with the machine of the probe.
+XEX_SMC_800 = [
+    ("brucelee", "B/Bruce Lee (1984)(Datasoft).xex"),
+    ("choplifter", "C/Choplifter (1982)(Broderbund).xex"),
+    ("superzaxxon", "S/Super Zaxxon (1984)(Datasoft).xex"),
+    ("miner2049er", "M/Miner 2049er (1982)(Big Five).xex"),
+]
+XEX_SMC_XL = [
+    ("mercenary", "M/Mercenary - Escape From Targ (1985)(Novagen).xex"),
+    ("spyvsspy", "S/Spy Vs Spy (1984)(First Star).xex"),
+    ("zybex", "Z/Zybex (1988)(Zeppelin).xex"),
 ]
 
 
@@ -94,10 +112,14 @@ def run_altirra(exe, cart, mapper, rec, out, rnd_log, frames, timeout, xl=False,
         os.remove(out)
     # Numbers in the Altirra debugger are hexadecimal.
     dbg = ".sp_run %s %s $%X" % (rec.replace("\\", "/"), out.replace("\\", "/"), frames)
-    hw = "/hardware:800xl /memsize:64K" if xl else "/hardware:800 /memsize:48K"
+    # /kernel:lle is the AltirraOS for the 800. The XL needs /kernel:llexl,
+    # else Altirra runs the 800 kernel on the XL hardware (src/Altirra/source/
+    # main.cpp, the "kernel" switch).
+    hw = ("/hardware:800xl /memsize:64K /kernel:llexl" if xl
+          else "/hardware:800 /memsize:48K /kernel:lle")
     media = "" if xex else '/cartmapper:%d /cart:"%s" ' % (mapper, cart)
     cmdline = ('"%s" /portabletemp /skipsetup /debug /autotest %s /ntsc '
-               '/kernel:lle /nobasic /nocheats %s/debugcmd:"%s"'
+               '/nobasic /nocheats %s/debugcmd:"%s"'
                % (exe, hw, media, dbg))
     env = dict(os.environ, SP_RND_LOG=rnd_log)
     if xex:
@@ -130,7 +152,10 @@ def main(argv):
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds for one Altirra run")
     ap.add_argument("--xl", action="store_true", help="XL/XE 64K model with the AltirraOS XL kernel")
     ap.add_argument("--xex", action="store_true", help="the 5 MVP XEX titles (--roms: the XEX folder)")
+    ap.add_argument("--smc", action="store_true", help="the v0.4 XEX titles with run-time code (implies --xex)")
     a = ap.parse_args(argv)
+    if a.smc:
+        a.xex = True
     if os.name != "nt":
         print("altirra_compare: Windows only", file=sys.stderr)
         return 2
@@ -143,11 +168,12 @@ def main(argv):
             print("altirra_compare: not found: %s (run tools/altirra_build.py and the CMake build)" % p,
                   file=sys.stderr)
             return 2
-    work = os.path.abspath(os.path.join(a.build, "altirra_compare" + ("_xl" if a.xl else "") + ("_xex" if a.xex else "")))
+    work = os.path.abspath(os.path.join(a.build, "altirra_compare" + ("_xl" if a.xl else "") + ("_xex" if a.xex else "") + ("_smc" if a.smc else "")))
     os.makedirs(work, exist_ok=True)
 
     fails = 0
-    for name, fname in (XEX_REFERENCE if a.xex else REFERENCE):
+    titles = (XEX_SMC_XL if a.xl else XEX_SMC_800) if a.smc else XEX_REFERENCE if a.xex else REFERENCE
+    for name, fname in titles:
         if a.only and a.only != name:
             continue
         cart = os.path.abspath(os.path.join(a.roms, fname))

@@ -21,6 +21,12 @@
  * Other joystick (a device that SDL has no gamepad mapping for, for example
  * an Atari-style USB stick): axes 0 and 1 or hat 0 = joystick, each button =
  * fire.
+ * Touch screen (FR-56, sp_touch.h): movement on the left of the picture,
+ * fire on the right, START and SELECT at the top left, OPTION and Reset at
+ * the top right, a small exit button (X) at the top right corner of the
+ * picture. On Android the touch controls are on from the start and
+ * the window is full screen in landscape. On other systems they come on
+ * with the first touch.
  */
 #include <math.h>
 #include <stdio.h>
@@ -31,6 +37,7 @@
 #include "sp_audio.h"
 #include "sp_input.h"
 #include "sp_platform.h"
+#include "sp_touch.h"
 
 #define VIEW_COL0 24u /* the TC-03 window: frame buffer columns 24 to 359 */
 #define VIEW_W 336
@@ -102,6 +109,12 @@ static void press_console(unsigned bit)
 {
     consol_hold[bit] = CONSOL_HOLD_FRAMES;
 }
+
+/* Touch controls (FR-56). touch_on: the controls are shown and the picture
+ * is between the two panels. */
+static sp_touch touch;
+static int touch_on;
+static float touch_aspect; /* width / height of the picture */
 
 /* Atari key events go to a queue. Each Atari frame takes a maximum of one
  * event, so a press and a release in one host frame get to POKEY in two
@@ -248,6 +261,14 @@ static void read_input(sally_input *in)
                 in->trig[0] = 1;
         }
     }
+    if (touch_on) {
+        uint8_t ts, tt, tc, tr;
+        sp_touch_state(&touch, &ts, &tt, &tc, &tr);
+        st |= ts;
+        in->trig[0] |= tt;
+        in->consol |= tc;
+        in->reset |= tr;
+    }
     /* Up and down (or left and right) together are not possible on a stick. */
     if ((st & 3u) == 3u)
         st &= (uint8_t)~3u;
@@ -313,6 +334,88 @@ static void draw_scanlines(SDL_Renderer *ren, SDL_FRect r)
     SDL_RenderFillRects(ren, bands, VIEW_H);
 }
 
+/* ---- Touch controls (FR-56) ------------------------------------------------ */
+
+static void fill_circle(SDL_Renderer *ren, float cx, float cy, float r, SDL_FColor col)
+{
+    enum { SEG = 40 };
+    SDL_Vertex v[SEG + 2];
+    int idx[SEG * 3], i;
+    v[0].position.x = cx;
+    v[0].position.y = cy;
+    v[0].color = col;
+    for (i = 0; i <= SEG; i++) {
+        double a = 2.0 * 3.14159265358979323846 * i / SEG;
+        v[i + 1].position.x = cx + r * (float)cos(a);
+        v[i + 1].position.y = cy + r * (float)sin(a);
+        v[i + 1].color = col;
+    }
+    for (i = 0; i < SEG; i++) {
+        idx[i * 3] = 0;
+        idx[i * 3 + 1] = i + 1;
+        idx[i * 3 + 2] = i + 2;
+    }
+    SDL_RenderGeometry(ren, NULL, v, SEG + 2, idx, SEG * 3);
+}
+
+/* Text with the SDL debug font (8 x 8 pixels), centered in r. */
+static void draw_label(SDL_Renderer *ren, const SDL_FRect *r, const char *text)
+{
+    float k = r->h / 8.0f * 0.45f, len = (float)strlen(text) * 8.0f;
+    if (k * len > r->w * 0.85f)
+        k = r->w * 0.85f / len;
+    if (k < 1.0f)
+        k = 1.0f;
+    SDL_SetRenderScale(ren, k, k);
+    SDL_SetRenderDrawColor(ren, 255, 255, 255, 200);
+    SDL_RenderDebugText(ren, (r->x + (r->w - len * k) / 2.0f) / k, (r->y + (r->h - 8.0f * k) / 2.0f) / k, text);
+    SDL_SetRenderScale(ren, 1.0f, 1.0f);
+}
+
+static void draw_touch(SDL_Renderer *ren, int trig, uint8_t consol, int reset)
+{
+    static const char *const names[SP_TB_COUNT] = {"START", "SELECT", "OPTION", "RESET"};
+    const sp_touch_finger *sf = sp_touch_stick_finger(&touch);
+    float cx = sf ? sf->x0 : touch.stick_cx, cy = sf ? sf->y0 : touch.stick_cy;
+    float kx = cx, ky = cy;
+    SDL_FColor base = {1.0f, 1.0f, 1.0f, 0.14f}, knob = {1.0f, 1.0f, 1.0f, 0.38f};
+    SDL_FColor fire = {0.85f, 0.15f, 0.10f, trig ? 0.75f : 0.40f};
+    unsigned i;
+    if (sf != NULL) {
+        float dx = sf->x - cx, dy = sf->y - cy, d = sqrtf(dx * dx + dy * dy);
+        if (d > touch.stick_r) {
+            dx *= touch.stick_r / d;
+            dy *= touch.stick_r / d;
+        }
+        kx = cx + dx;
+        ky = cy + dy;
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    fill_circle(ren, cx, cy, touch.stick_r, base);
+    fill_circle(ren, kx, ky, touch.stick_r * 0.45f, knob);
+    fill_circle(ren, touch.fire_cx, touch.fire_cy, touch.fire_r, fire);
+    {
+        SDL_FRect fr = {touch.fire_cx - touch.fire_r, touch.fire_cy - touch.fire_r * 0.5f, touch.fire_r * 2.0f,
+                        touch.fire_r};
+        draw_label(ren, &fr, "FIRE");
+    }
+    for (i = 0; i < SP_TB_COUNT; i++) {
+        const sp_rect *b = &touch.buttons[i];
+        SDL_FRect r = {b->x, b->y, b->w, b->h};
+        int down = i == SP_TB_RESET ? reset : (consol >> i) & 1u;
+        SDL_SetRenderDrawColor(ren, 255, 255, 255, down ? 110 : 40);
+        SDL_RenderFillRect(ren, &r);
+        draw_label(ren, &r, names[i]);
+    }
+    {
+        const sp_rect *b = &touch.exit_btn;
+        SDL_FRect r = {b->x, b->y, b->w, b->h};
+        SDL_SetRenderDrawColor(ren, 255, 255, 255, sp_touch_exit_down(&touch) ? 110 : 40);
+        SDL_RenderFillRect(ren, &r);
+        draw_label(ren, &r, "X");
+    }
+}
+
 /* ---- Main loop ------------------------------------------------------------ */
 
 static double cpu_hz;
@@ -366,7 +469,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
     uint64_t next_ns, frame_ns = h->pal ? PAL_FRAME_NS : NTSC_FRAME_NS;
     double aspect = h->pal ? PAL_ASPECT : NTSC_ASPECT;
     unsigned long frames_done = 0;
-    int running = 1, focused = 1, paused = 0, rc = 0;
+    int running = 1, focused = 1, paused = 0, background = 0, rc = 0;
     int audio_stage1 = 1, crt = 0, scale = SCALE_ASPECT;
     bool fullscreen = false;
     char win_title[256];
@@ -374,12 +477,22 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
     host = h;
     cpu_hz = h->pal ? PAL_CPU_HZ : NTSC_CPU_HZ;
     snprintf(win_title, sizeof win_title, "%s - SallyPort (F1: help)", title);
+#ifdef SDL_PLATFORM_ANDROID
+    /* FR-56: landscape, full screen, touch controls from the start. */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    touch_on = 1;
+#endif
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    touch_aspect = (float)(VIEW_W * aspect / VIEW_H);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, SDL_GetError(), NULL);
         return 1;
     }
-    if (!SDL_CreateWindowAndRenderer(win_title, (int)(VIEW_W * aspect * 3 + 0.5), VIEW_H * 3, SDL_WINDOW_RESIZABLE,
-                                     &win, &ren)) {
+#ifdef SDL_PLATFORM_ANDROID
+    fullscreen = true;
+#endif
+    if (!SDL_CreateWindowAndRenderer(win_title, (int)(VIEW_W * aspect * 3 + 0.5), VIEW_H * 3,
+                                     SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &win, &ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, SDL_GetError(), NULL);
         SDL_Quit();
         return 1;
@@ -416,6 +529,53 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
                 focused = 1;
                 next_ns = SDL_GetTicksNS();
                 break;
+            case SDL_EVENT_WILL_ENTER_BACKGROUND:
+            case SDL_EVENT_DID_ENTER_BACKGROUND:
+                /* FR-57: the game and the audio stop in the background. */
+                background = 1;
+                if (audio != NULL)
+                    SDL_PauseAudioStreamDevice(audio);
+                break;
+            case SDL_EVENT_DID_ENTER_FOREGROUND:
+                background = 0;
+                if (audio != NULL) {
+                    SDL_ClearAudioStream(audio);
+                    SDL_ResumeAudioStreamDevice(audio);
+                }
+                next_ns = SDL_GetTicksNS();
+                break;
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED: {
+                int ow = 0, oh = 0;
+                float x, y;
+                SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+                if (!touch_on || touch.out_w != (float)ow || touch.out_h != (float)oh) {
+                    touch_on = 1;
+                    sp_touch_layout(&touch, (float)ow, (float)oh, touch_aspect);
+                }
+                x = e.tfinger.x * (float)ow;
+                y = e.tfinger.y * (float)oh;
+                if (e.type == SDL_EVENT_FINGER_DOWN) {
+                    uint8_t s0, t0, c0, r0, s1, t1, c1, r1;
+                    unsigned b;
+                    sp_touch_state(&touch, &s0, &t0, &c0, &r0);
+                    sp_touch_down(&touch, (uint64_t)e.tfinger.fingerID, x, y);
+                    sp_touch_state(&touch, &s1, &t1, &c1, &r1);
+                    for (b = 0; b < 3; b++)
+                        if ((c1 & ~c0) & (1u << b))
+                            press_console(b); /* a short tap must not get lost */
+                } else if (e.type == SDL_EVENT_FINGER_MOTION) {
+                    sp_touch_move(&touch, (uint64_t)e.tfinger.fingerID, x, y);
+                } else if (e.type == SDL_EVENT_FINGER_UP) {
+                    if (sp_touch_up(&touch, (uint64_t)e.tfinger.fingerID))
+                        running = 0; /* the exit button */
+                } else {
+                    sp_touch_cancel(&touch, (uint64_t)e.tfinger.fingerID);
+                }
+                break;
+            }
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP: {
                 SDL_Scancode s = e.key.scancode;
@@ -504,7 +664,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
         }
         if (!running)
             break;
-        if (paused || (!focused && pause_on_focus_loss)) {
+        if (paused || background || (!focused && pause_on_focus_loss)) {
             /* A pause stops the Atari frame clock (FR-55). */
             SDL_Delay(20);
             continue;
@@ -554,12 +714,26 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
                     pixels[r * VIEW_W + c] = palette[m->gtia.fb[r][VIEW_COL0 + c]];
             SDL_UpdateTexture(tex, NULL, pixels, VIEW_W * 4);
             SDL_GetCurrentRenderOutputSize(ren, &out_w, &out_h);
-            dst = dest_rect(out_w, out_h, scale, aspect);
+            if (touch_on && (touch.out_w != (float)out_w || touch.out_h != (float)out_h))
+                sp_touch_layout(&touch, (float)out_w, (float)out_h, touch_aspect);
+            if (touch_on) {
+                dst.x = touch.picture.x;
+                dst.y = touch.picture.y;
+                dst.w = touch.picture.w;
+                dst.h = touch.picture.h;
+            } else {
+                dst = dest_rect(out_w, out_h, scale, aspect);
+            }
             SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
             SDL_RenderClear(ren);
             SDL_RenderTexture(ren, tex, NULL, &dst);
             if (crt)
                 draw_scanlines(ren, dst);
+            if (touch_on) {
+                uint8_t ts, tt, tc, tr;
+                sp_touch_state(&touch, &ts, &tt, &tc, &tr);
+                draw_touch(ren, tt, tc, tr);
+            }
             SDL_RenderPresent(ren);
         }
     }

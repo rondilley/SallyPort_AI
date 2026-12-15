@@ -3,9 +3,10 @@
  * cartridges, and XEX files with a direct load (FR-11, FR-33) that put
  * all segments in RAM (ARCHITECTURE sections 6, 7, 11 and 16).
  *
- *   sallyport port IMAGE [--out FILE] [--target windows|linux] [--os FILE]
- *                  [--pal] [--rec FILE]... [--frames N] [--random-runs K]
- *                  [--seed S] [--no-rom-scan] [--no-verify]
+ *   sallyport port IMAGE [--out FILE] [--target windows|linux|android]
+ *                  [--os FILE] [--pal] [--rec FILE]... [--frames N]
+ *                  [--random-runs K] [--seed S] [--no-rom-scan] [--no-verify]
+ *                  [--device]
  *
  * 1. Capture (FR-40, FR-46): the development emulator (libsally plus the
  *    interpreter, in this tool only) runs the image: attract mode, a
@@ -20,6 +21,12 @@
  *    RAM scan translates an instruction at each other RAM address of the
  *    pages with code, from the RAM at the end of the attract run. The
  *    opcode guard of RAM code makes this safe.
+ *    Self-modifying code (FR-49, v0.4): each translated instruction reads
+ *    its operand bytes from memory through the bus, so one translation is
+ *    correct for each operand value. A RAM address with more than one
+ *    opcode in the captures gets one variant for each opcode, and a switch
+ *    on the opcode in memory selects the variant. Any other opcode gives
+ *    the missed-code stop (FR-43).
  * 3. Translation (FR-41, FR-42): C for each captured instruction, from the
  *    micro-op definition (cpu_ops.h), the same text that the interpreter
  *    expands. Each translated instruction does the same bus cycles.
@@ -29,6 +36,12 @@
  *    same frame, memory and audio hashes as the development emulator for
  *    each capture run and for one more seeded recording.
  * 6. The port report (FR-03): <out>.report.txt and <out>.report.json.
+ *
+ * Android (FR-07, decision 22, tool/android.c): the tool also builds a host
+ * executable of the same generated C in <out>.work/ for the co-simulation
+ * (TC-04). Then the NDK compiler builds the APK and a headless verify
+ * program. With --device, the verify program runs each co-simulation run
+ * on the device that adb finds, and the hashes must agree (TC-33).
  *
  * Work files go into <out>.work/: the generated C, the compiler response
  * file, the random input recordings and the capture data (DR-03).
@@ -67,6 +80,7 @@
 #include "sp_xex.h"
 #include "batch.h"
 #include "sally.h"
+#include "android.h"
 #include "capdb.h"
 #include "rec.h"
 #include "report.h"
@@ -314,12 +328,50 @@ enum { IND_RTS = 1, IND_RTI = 2, IND_JMPI = 4, IND_INT = 8 };
 static sally_machine m;
 static uint8_t seen[65536];       /* 1: captured by a run, 2: ROM flow, 3: ROM scan */
 static uint8_t opcode[65536];     /* the opcode at the first capture */
-static uint8_t conflict[65536];   /* RAM: a different opcode at a later capture */
+static uint8_t conflict[65536];   /* RAM: more than one opcode in the captures (variants, FR-49) */
+static uint8_t opset[65536][32]; /* RAM: each captured opcode, bit (op & 7) of byte (op >> 3) */
 static uint32_t exec_count[65536];
 static uint32_t first_frame[65536]; /* frame + 1 of the first capture, 0: none */
 static uint8_t entered[65536];    /* reached by a non-sequential transfer */
 static uint8_t codebyte[65536];   /* a byte of a captured instruction */
 static uint8_t code_written[65536];
+/* run_code: a byte of an instruction that the current run executed. Each
+ * run starts with a cold start, and the OS clears RAM, so a write counts as
+ * a write to code only if the same run executed the code first.
+ * run_written: such writes in the runs of this port (TC-13), not from the
+ * capture database. */
+static uint8_t run_code[65536];
+static uint8_t run_written[65536];
+/* TC-13: run_checked: the current run compared this RAM instruction with
+ * the image. not_image: a RAM instruction whose bytes at its first
+ * execution in a run were not in the image (code that the program copied,
+ * unpacked or made). */
+static uint8_t run_checked[65536];
+static uint8_t not_image[65536];
+
+/* 1 if the bytes at a agree with the data of a XEX segment at a. A
+ * cartridge has no RAM data, so its RAM code is never in the image. The
+ * segment offsets were checked by the XEX parser (media/). */
+static int in_image(const sally_bus *b, uint16_t a, unsigned len)
+{
+    unsigned j, i;
+    if (!is_xex)
+        return 0;
+    for (j = 0; j < len; j++) {
+        uint16_t q = (uint16_t)(a + j);
+        int ok = 0;
+        for (i = 0; i < xex.nseg && !ok; i++) {
+            size_t off;
+            if (q < xex.seg[i].start || q > xex.seg[i].end)
+                continue;
+            off = xex.seg[i].offset + (size_t)(q - xex.seg[i].start);
+            ok = off < img_len && img_buf[off] == b->ram[q];
+        }
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}
 static uint8_t indirect[65536];   /* IND_* kinds that reached this address */
 static unsigned long io_steps;    /* CPU steps at an I/O address (not translated) */
 static uint32_t cur_frame;
@@ -399,18 +451,28 @@ static void capture_step(sally_cpu *c, sally_bus *b)
             } else if (opcode[pc0] != op0) {
                 conflict[pc0] = 1;
             }
+            opset[pc0][op0 >> 3] |= (uint8_t)(1u << (op0 & 7u));
             if (exec_count[pc0] != 0xFFFFFFFFu)
                 exec_count[pc0]++;
-            for (j = 0; j < op_len(op0); j++)
+            for (j = 0; j < op_len(op0); j++) {
                 codebyte[(uint16_t)(pc0 + j)] = 1;
+                run_code[(uint16_t)(pc0 + j)] = 1;
+            }
+            if (k == 0 && !run_checked[pc0]) {
+                run_checked[pc0] = 1;
+                if (!in_image(b, pc0, op_len(op0)))
+                    not_image[pc0] = 1;
+            }
         }
     }
     b->trace_len = 0;
     sally_cpu_step(c, b);
     n = b->trace_len < b->trace_cap ? b->trace_len : b->trace_cap;
     for (i = 0; i < n; i++)
-        if (tbuf[i].write && codebyte[tbuf[i].addr] && b->page_kind[tbuf[i].addr >> 8] == SALLY_PAGE_RAM)
+        if (tbuf[i].write && run_code[tbuf[i].addr] && b->page_kind[tbuf[i].addr >> 8] == SALLY_PAGE_RAM) {
             code_written[tbuf[i].addr] = 1;
+            run_written[tbuf[i].addr] = 1;
+        }
     if (k < 0)
         return;
     if ((uint8_t)(s0 - c->s) == 3u && op0 != 0x20) {
@@ -490,6 +552,8 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned l
     alog.count = 0;
     alog.lost = 0;
     m.pokey.audio = &alog;
+    memset(run_code, 0, sizeof run_code);
+    memset(run_checked, 0, sizeof run_checked);
     if (machine_on(&m, pal, capture_reset) != 0) {
         fprintf(stderr, "sallyport: power-on failed\n");
         return -1;
@@ -779,13 +843,59 @@ static unsigned ram_scan(const sally_bus *b)
 
 /* ---- Capture data (DR-03) -------------------------------------------------- */
 
+/* An address with a translation: one opcode, or variants (FR-49). */
 static int usable(unsigned a)
+{
+    return seen[a] != 0;
+}
+
+/* An address with one known opcode (the block data and the flow need it). */
+static int single(unsigned a)
 {
     return seen[a] && !conflict[a];
 }
 
 
 static unsigned long nblocks, ncode_writes, nindirect;
+
+/* TC-13 run-time code statistics, from the capture runs (seen == 1). An
+ * instruction counts as RAM code if its page was RAM at the end of the
+ * capture. "Not in the image": the bytes at the first execution in a run
+ * were not in the image (not_image). "Written after execution": a CPU
+ * write to one of its bytes after the same run executed it (run_written),
+ * also a write of the same value. Only the runs of this
+ * port count for these two, not the capture database. The XEX loader does not count, because the tool loads the
+ * segments directly (FR-33). */
+static unsigned long tc13_all, tc13_ram, tc13_written, tc13_not_image;
+static unsigned long long tc13_exec_all, tc13_exec_ram;
+
+static void tc13_count(const sally_bus *b)
+{
+    unsigned a, j;
+    tc13_all = tc13_ram = tc13_written = tc13_not_image = 0;
+    tc13_exec_all = tc13_exec_ram = 0;
+    for (a = 0; a < 65536u; a++) {
+        if (seen[a] != 1)
+            continue;
+        tc13_all++;
+        tc13_exec_all += exec_count[a];
+        if (b->page_kind[a >> 8] == SALLY_PAGE_ROM)
+            continue;
+        tc13_ram++;
+        tc13_exec_ram += exec_count[a];
+        tc13_not_image += not_image[a];
+        for (j = 0; j < op_len(opcode[a]); j++)
+            if (run_written[(a + j) & 0xFFFFu]) {
+                tc13_written++;
+                break;
+            }
+    }
+}
+
+static double pct(unsigned long long part, unsigned long long all)
+{
+    return all ? 100.0 * (double)part / (double)all : 0.0;
+}
 
 /* Blocks: a block starts at an address that a non-sequential transfer
  * reached, or that has no captured instruction directly before it. It ends
@@ -816,7 +926,7 @@ static int write_capture_data(const char *path)
             unsigned q;
             starts = 1;
             for (q = 1; q <= 3 && q <= a; q++)
-                if (usable(a - q) && op_len(opcode[a - q]) == q && !ends_flow(opcode[a - q]) &&
+                if (single(a - q) && op_len(opcode[a - q]) == q && !ends_flow(opcode[a - q]) &&
                     !is_branch(opcode[a - q]) && opcode[a - q] != 0x20)
                     starts = 0;
         }
@@ -883,6 +993,37 @@ static int is_trap(unsigned a)
     return is_xex && (a == SP_XEX_TRAP_BOOT || a == SP_XEX_TRAP_INIT);
 }
 
+/* Code variants (FR-49): a RAM address that had more than one opcode in the
+ * captures. A switch on the opcode in memory selects the translation. An
+ * opcode that the captures did not find gives the missed-code stop, as the
+ * RAM guard does. As for the guard, the compare is before the opcode fetch
+ * and has no bus cycle. After each variant, the page switch selects the
+ * next instruction. Returns the count of variants. */
+static unsigned long nvariants; /* translations at variant addresses */
+
+static unsigned emit_variants(FILE *o, unsigned p, unsigned a)
+{
+    unsigned op, n = 0;
+    fprintf(o, "    L_%04X: /* variants */\n", a);
+    if (xl_bank_page(p))
+        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return 0;\n", p);
+    else
+        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return -1;\n", p);
+    fprintf(o, "        switch (b->ram[0x%04X]) {\n", a);
+    for (op = 0; op < 256u; op++) {
+        if (!((opset[a][op >> 3] >> (op & 7u)) & 1u))
+            continue;
+        fprintf(o, "        case 0x%02X: /* %s */\n", op, sally_cpu_mnemonic((uint8_t)op));
+        fprintf(o, "            SP_C_OPCODE;\n");
+        fprintf(o, "            { %s; }\n            if (SP_GEN_STOP) return 0;\n            continue;\n",
+                sally_cpu_microops((uint8_t)op));
+        n++;
+    }
+    fprintf(o, "        default: return -1;\n        }\n");
+    nvariants += n;
+    return n;
+}
+
 static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
 {
     unsigned a, count = 0;
@@ -904,6 +1045,10 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
         if (!usable(a))
             continue;
         count++;
+        if (conflict[a] && !rom) {
+            count += emit_variants(o, p, a) - 1u;
+            continue;
+        }
         fprintf(o, "    L_%04X: /* %s */\n", a, sally_cpu_mnemonic(op));
         /* The RAM guard compares before the opcode fetch, with no bus cycle.
          * Thus a missed-code stop leaves the machine at the instruction
@@ -996,6 +1141,7 @@ static int generate(const char *path, int pal)
     unsigned p, a;
     unsigned char page_used[256] = {0};
     translated = 0;
+    nvariants = 0;
     if (o == NULL) {
         fprintf(stderr, "sallyport: cannot write %s\n", path);
         return -1;
@@ -1107,14 +1253,26 @@ static int run_cmd(const char *line)
     return SP_PCLOSE(p);
 }
 
+#ifdef _WIN32
+#define HOST_LINUX 0
+#else
+#define HOST_LINUX 1
+#endif
+
+/* libsally from source for a cross-target output (FR-04): the library of
+ * the tool build is for the host. The interpreter is not in this list. */
+static const char *const cross_core_src[] = {"sally_version.c", "bus.c", "pia.c",     "antic.c", "gtia.c",
+                                             "reglog.c",        "pokey.c", "machine.c", "state.c", NULL};
+
 static int compile(const char *gen_c, const char *out_exe, const char *rsp_path, int linux_target)
 {
+    int cross = linux_target != HOST_LINUX;
     static const char *const win_libs[] = {"-lsetupapi", "-lwinmm", "-limm32", "-lversion", "-lole32",
                                            "-loleaut32", "-lgdi32", "-luser32", "-lshell32", "-luuid",
                                            "-ladvapi32", "-lcfgmgr32", NULL};
     static const char *const linux_libs[] = {"-lm", "-lpthread", "-ldl", NULL};
     const char *const *libs = linux_target ? linux_libs : win_libs;
-    const char *inputs[] = {SP_LIBSALLY, SP_SDL3_LIB};
+    const char *inputs[] = {SP_LIBSALLY, cross ? SP_SDL3_LIB_OTHER : SP_SDL3_LIB};
     char line[2048];
     FILE *f;
     unsigned i;
@@ -1126,10 +1284,26 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
             return -1;
         }
     }
+    if (cross) {
+        FILE *t = fopen(inputs[1], "rb");
+        if (t == NULL) {
+            fprintf(stderr, "sallyport: no SDL3 static library for the %s target at %s (FR-04). Build SDL3 for that "
+                            "target with zig cc first.\n", linux_target ? "Linux" : "Windows", inputs[1]);
+            return -1;
+        }
+        fclose(t);
+    }
     f = fopen(rsp_path, "w");
     if (f == NULL)
         return -1;
     fprintf(f, "-target\n%s\n-O2\n-std=c17\n", linux_target ? "x86_64-linux-gnu.2.28" : "x86_64-windows-gnu");
+    if (cross) {
+        fprintf(f, "-DSALLY_VERSION_STRING=\\\"%s\\\"\n", SP_SALLY_VERSION);
+        for (i = 0; cross_core_src[i]; i++) {
+            snprintf(line, sizeof line, "%s/core/%s", SP_SRC_DIR, cross_core_src[i]);
+            rsp_arg(f, line);
+        }
+    }
     rsp_arg(f, "-I" SP_SRC_DIR "/core");
     rsp_arg(f, "-I" SP_SRC_DIR "/runtime");
     rsp_arg(f, "-I" SP_SRC_DIR "/media");
@@ -1143,7 +1317,8 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
     rsp_arg(f, SP_SRC_DIR "/runtime/sp_input.c");
     rsp_arg(f, SP_SRC_DIR "/platform/sp_sdl.c");
     rsp_arg(f, SP_SRC_DIR "/platform/sp_audio.c");
-    for (i = 0; i < 2; i++)
+    rsp_arg(f, SP_SRC_DIR "/platform/sp_touch.c");
+    for (i = cross ? 1u : 0u; i < 2; i++)
         rsp_arg(f, inputs[i]);
     for (i = 0; libs[i]; i++)
         fprintf(f, "%s\n", libs[i]);
@@ -1175,6 +1350,8 @@ typedef struct run {
     uint64_t all, audio;     /* development emulator */
     uint64_t n_all, n_audio; /* executable */
     char result[160];        /* "same", "different", "missed code at ...", "not run" */
+    uint64_t d_all, d_audio; /* Android device (TC-33) */
+    char d_result[160];      /* as result; empty: not run */
 } run;
 
 static run runs[MAX_RUNS];
@@ -1237,7 +1414,7 @@ static int verify_run(const char *exe, run *r, unsigned long frames)
 
 typedef struct report_info {
     const char *image_path, *out, *target, *os_path;
-    int pal, os_override, verified;
+    int pal, os_override, verified, cross;
     unsigned long frames, rom_seen, ram_seen, rom_flow_added, rom_scan_added, ram_scan_added, conflicts;
     const char *db_path;
     unsigned long db_before, db_after, db_merges;
@@ -1256,7 +1433,8 @@ static void json_str(FILE *o, const char *s)
     fputc('"', o);
 }
 
-static int write_report(const report_info *ri, const char *txt_path, const char *json_path, int cosim_ok)
+static int write_report(const report_info *ri, const char *txt_path, const char *json_path, int cosim_ok,
+                        int device_ok)
 {
     FILE *t = fopen(txt_path, "w"), *j = fopen(json_path, "w");
     unsigned i;
@@ -1281,7 +1459,9 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "OS               %s, sha256 %s%s\n", ri->os_override ? ri->os_path : os_pinned_name(), os_sha,
             ri->os_override ? " (override)" : "");
     fprintf(t, "BASIC            off\n");
-    fprintf(t, "target           %s x86-64\n", ri->target);
+    fprintf(t, "target           %s %s%s\n", ri->target, strcmp(ri->target, "android") == 0 ? "arm64-v8a" : "x86-64",
+            ri->cross ? " (cross-target build, FR-04: TC-04 ran on a host build of the same C; the output was not run "
+                        "on its target)" : "");
     fprintf(t, "overrides        %s%s%s\n", ri->pal ? "--pal " : "", ri->os_override ? "--os " : "",
             (!ri->pal && !ri->os_override) ? "none" : "");
     fprintf(t, "output           %s\n\n", ri->out);
@@ -1297,17 +1477,32 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "  more from the RAM scan            %lu\n", ri->ram_scan_added);
     fprintf(t, "  translated instructions           %u\n", translated);
     fprintf(t, "  blocks                            %lu\n", nblocks);
-    fprintf(t, "  variants                          1 for each block (more variants: v0.4)\n");
-    fprintf(t, "  RAM addresses with two opcodes    %lu (not translated)\n", ri->conflicts);
+    fprintf(t, "  RAM addresses with variants       %lu (FR-49), %lu variants in all\n", ri->conflicts, nvariants);
     fprintf(t, "  writes to code bytes              %lu addresses\n", ncode_writes);
     fprintf(t, "  indirect targets                  %lu\n", nindirect);
     fprintf(t, "  known missed entries              %lu I/O steps\n\n", io_steps);
+    fprintf(t, "run-time code (TC-13, capture runs)\n");
+    fprintf(t, "  instructions in RAM               %lu of %lu (%.1f%%)\n", tc13_ram, tc13_all, pct(tc13_ram, tc13_all));
+    fprintf(t, "  executions in RAM                 %.1f%%\n", pct(tc13_exec_ram, tc13_exec_all));
+    fprintf(t, "  RAM instructions not in the image %lu (%.1f%% of RAM instructions)\n", tc13_not_image,
+            pct(tc13_not_image, tc13_ram));
+    fprintf(t, "  RAM instructions written after    %lu (%.1f%% of RAM instructions)\n", tc13_written,
+            pct(tc13_written, tc13_ram));
+    fprintf(t, "  execution in the same run (also a write of the same value)\n");
+    fprintf(t, "  RAM addresses with variants       %lu\n\n", ri->conflicts);
     fprintf(t, "co-simulation (TC-04): %s\n", !ri->verified ? "not run" : cosim_ok ? "pass" : "FAIL");
     for (i = 0; i < nruns; i++)
         fprintf(t, "  %-24s %-8s interp %016llx/%016llx  exe %016llx/%016llx  %s\n", runs[i].name,
                 runs[i].capture ? "capture" : "extra", (unsigned long long)runs[i].all,
                 (unsigned long long)runs[i].audio, (unsigned long long)runs[i].n_all,
                 (unsigned long long)runs[i].n_audio, runs[i].result);
+    if (nruns > 0 && runs[0].d_result[0]) {
+        fprintf(t, "\nAndroid device (TC-33): %s\n", device_ok ? "pass" : "FAIL");
+        for (i = 0; i < nruns; i++)
+            fprintf(t, "  %-24s interp %016llx/%016llx  device %016llx/%016llx  %s\n", runs[i].name,
+                    (unsigned long long)runs[i].all, (unsigned long long)runs[i].audio,
+                    (unsigned long long)runs[i].d_all, (unsigned long long)runs[i].d_audio, runs[i].d_result);
+    }
     fprintf(t, "\noracle (TC-03): not run by the port command (harness: sp_oracle, tools/altirra_compare.py)\n");
     fprintf(t, "\nwarnings: %u\n", nwarn);
     for (i = 0; i < nwarn; i++)
@@ -1330,7 +1525,8 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(j, "  \"os\": {\"name\": ");
     json_str(j, ri->os_override ? ri->os_path : os_pinned_name());
     fprintf(j, ", \"sha256\": \"%s\", \"override\": %s},\n", os_sha, ri->os_override ? "true" : "false");
-    fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-x86_64\",\n", ri->target);
+    fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-%s\",\n  \"cross_target\": %s,\n", ri->target,
+            strcmp(ri->target, "android") == 0 ? "arm64_v8a" : "x86_64", ri->cross ? "true" : "false");
     fprintf(j, "  \"overrides\": [%s%s%s],\n", ri->pal ? "\"pal\"" : "", (ri->pal && ri->os_override) ? ", " : "",
             ri->os_override ? "\"os\"" : "");
     fprintf(j, "  \"output\": ");
@@ -1338,14 +1534,18 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(j, ",\n  \"capture\": {\"runs\": %u, \"frames_per_run\": %lu, \"rom_addresses\": %lu, "
                "\"ram_addresses\": %lu, \"rom_flow_added\": %lu, \"rom_scan_added\": %lu, \"ram_scan_added\": %lu, "
                "\"xl_rom_side\": %u, \"translated_instructions\": %u, "
-               "\"blocks\": %lu, \"variants_per_block\": 1, \"ram_opcode_conflicts\": %lu, "
+               "\"blocks\": %lu, \"variant_addresses\": %lu, \"variants\": %lu, "
                "\"code_write_addresses\": %lu, \"indirect_targets\": %lu, \"io_steps\": %lu, "
                "\"db_addresses_before\": %lu, \"db_addresses_after\": %lu, \"db_merges\": %lu, \"db\": ",
             nruns - 1u, ri->frames, ri->rom_seen, ri->ram_seen, ri->rom_flow_added, ri->rom_scan_added, ri->ram_scan_added,
-            machine_xl ? xl_rom_count() : 0u, translated, nblocks, ri->conflicts,
+            machine_xl ? xl_rom_count() : 0u, translated, nblocks, ri->conflicts, nvariants,
             ncode_writes, nindirect, io_steps, ri->db_before, ri->db_after, ri->db_merges);
     json_str(j, ri->db_path);
     fprintf(j, "},\n");
+    fprintf(j, "  \"tc13\": {\"instructions\": %lu, \"ram_instructions\": %lu, \"executions\": %llu, "
+               "\"ram_executions\": %llu, \"ram_not_in_image\": %lu, \"ram_written_after_execution\": %lu, "
+               "\"variant_addresses\": %lu},\n",
+            tc13_all, tc13_ram, tc13_exec_all, tc13_exec_ram, tc13_not_image, tc13_written, ri->conflicts);
     fprintf(j, "  \"cosim\": {\"result\": \"%s\", \"runs\": [\n", !ri->verified ? "not run" : cosim_ok ? "pass" : "fail");
     for (i = 0; i < nruns; i++) {
         fprintf(j, "    {\"name\": ");
@@ -1358,7 +1558,20 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
         json_str(j, runs[i].result);
         fprintf(j, "}%s\n", i + 1 < nruns ? "," : "");
     }
-    fprintf(j, "  ]},\n  \"oracle\": {\"result\": \"not run\"},\n  \"warnings\": [");
+    fprintf(j, "  ]},\n");
+    if (nruns > 0 && runs[0].d_result[0]) {
+        fprintf(j, "  \"device\": {\"result\": \"%s\", \"runs\": [\n", device_ok ? "pass" : "fail");
+        for (i = 0; i < nruns; i++) {
+            fprintf(j, "    {\"name\": ");
+            json_str(j, runs[i].name);
+            fprintf(j, ", \"device_all\": \"%016llx\", \"device_audio\": \"%016llx\", \"result\": ",
+                    (unsigned long long)runs[i].d_all, (unsigned long long)runs[i].d_audio);
+            json_str(j, runs[i].d_result);
+            fprintf(j, "}%s\n", i + 1 < nruns ? "," : "");
+        }
+        fprintf(j, "  ]},\n");
+    }
+    fprintf(j, "  \"oracle\": {\"result\": \"not run\"},\n  \"warnings\": [");
     for (i = 0; i < nwarn; i++) {
         fprintf(j, "%s", i ? ", " : "");
         json_str(j, warnings[i]);
@@ -1373,12 +1586,15 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
 static int usage(void)
 {
     fprintf(stderr,
-            "usage: sallyport port IMAGE [--out FILE] [--target windows|linux] [--os FILE] [--pal]\n"
+            "usage: sallyport port IMAGE [--out FILE] [--target windows|linux|android] [--os FILE] [--pal]\n"
             "                      [--machine 800|xl]\n"
             "       sallyport machine IMAGE [--machine 800|xl] [--os FILE]   (the machine selection only)\n"
             "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
             "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
-            "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT]\n"
+            "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT] [--device]\n"
+            "  --target android         an APK for arm64-v8a (FR-07); co-simulation uses a host build\n"
+            "  --device                 with --target android: run each co-simulation run on the device\n"
+            "                           that adb finds, and compare the hashes (TC-33)\n"
             "  --resume-capture REPORT  capture from the snapshot of a missed-code report (FR-48). Each\n"
             "                           --rec FILE then gives one run from the snapshot, with the frame\n"
             "                           numbers of the report. With no --rec: one run with no input and\n"
@@ -1418,7 +1634,7 @@ static int make_abs(const char *in, char *out, size_t cap)
 }
 
 /* Output name from the image file name: letters, digits, '-' and '_' only. */
-static void default_out(const char *image, char *out, size_t cap, int linux_target)
+static void default_out(const char *image, char *out, size_t cap, const char *suffix)
 {
     const char *base = image, *s;
     char name[64];
@@ -1436,7 +1652,7 @@ static void default_out(const char *image, char *out, size_t cap, int linux_targ
     while (n > 0 && name[n - 1] == '_')
         n--;
     name[n] = 0;
-    snprintf(out, cap, "%s%s", n ? name : "game", linux_target ? "" : ".exe");
+    snprintf(out, cap, "%s%s", n ? name : "game", suffix);
 }
 
 /* Reads and checks the missed-code report of --resume-capture or play
@@ -1499,6 +1715,8 @@ static void runs_to_db(sp_capdb *d)
             f |= SP_CAP_WRITTEN;
         d->flags[a] = f;
         d->opcode[a] = seen[a] == 1 ? opcode[a] : 0;
+        if (seen[a] == 1)
+            memcpy(d->opset[a], opset[a], 32);
         d->indirect[a] = (uint8_t)(indirect[a] & SP_CAP_IND_ALL);
         d->exec_count[a] = exec_count[a];
         d->first_frame[a] = first_frame[a];
@@ -1513,7 +1731,12 @@ static void db_to_capture(const sp_capdb *d)
         uint8_t f = d->flags[a];
         seen[a] = (f & SP_CAP_SEEN) ? 1 : 0;
         opcode[a] = d->opcode[a];
-        conflict[a] = (f & SP_CAP_CONFLICT) ? 1 : 0;
+        if (seen[a])
+            conflict[a] = sp_capdb_opset(d, a, opset[a]) > 1u;
+        else {
+            conflict[a] = 0;
+            memset(opset[a], 0, 32);
+        }
         entered[a] = (f & SP_CAP_ENTERED) ? 1 : 0;
         codebyte[a] = (f & SP_CAP_CODEBYTE) ? 1 : 0;
         code_written[a] = (f & SP_CAP_WRITTEN) ? 1 : 0;
@@ -2221,6 +2444,8 @@ int main(int argc, char **argv)
     unsigned nrec = 0, i, random_runs = 4;
     unsigned long frames = 18000, seed = 1;
     int pal = 0, verify = 1, scan = 1, linux_target, os_override = 0, cosim_ok = 1;
+    int android_target, device = 0, device_ok = 1;
+    char host_exe[PATH_CAP + 64], why[300];
     char out[PATH_CAP], work[PATH_CAP], path[PATH_CAP + 64], gen_c[PATH_CAP + 64], rsp[PATH_CAP + 64];
     char txt[PATH_CAP + 64], json[PATH_CAP + 64], name[48], msg[256], db_path[PATH_CAP + 128];
     const char *db_err = "";
@@ -2285,6 +2510,8 @@ int main(int argc, char **argv)
             seed = strtoul(argv[++k], NULL, 10);
         else if (!strcmp(argv[k], "--no-rom-scan"))
             scan = 0;
+        else if (!strcmp(argv[k], "--device"))
+            device = 1;
         else if (!strcmp(argv[k], "--no-verify"))
             verify = 0;
         else if (!strcmp(argv[k], "--resume-capture") && k + 1 < argc)
@@ -2305,20 +2532,25 @@ int main(int argc, char **argv)
     if (target == NULL)
         target = "linux";
 #endif
-    if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0)
+    if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0 && strcmp(target, "android") != 0)
         return usage();
-    linux_target = strcmp(target, "linux") == 0;
+    android_target = strcmp(target, "android") == 0;
+    if (device && !android_target)
+        return usage();
+    if (android_target) {
+        if (sp_android_check(why, sizeof why) != 0) {
+            fprintf(stderr, "sallyport: --target android: %s\n", why);
+            return 2;
+        }
+        /* The co-simulation uses a host executable of the same generated C. */
 #ifdef _WIN32
-    if (linux_target) {
-        fprintf(stderr, "sallyport: a Linux output must be built on a Linux host at v0.2 (FR-04 is v0.4)\n");
-        return 2;
-    }
+        linux_target = 0;
 #else
-    if (!linux_target) {
-        fprintf(stderr, "sallyport: a Windows output must be built on a Windows host at v0.2 (FR-04 is v0.4)\n");
-        return 2;
-    }
+        linux_target = 1;
 #endif
+    } else {
+        linux_target = strcmp(target, "linux") == 0;
+    }
     if (list_arg != NULL) {
         /* --image-list FILE --image-index N: the image path from a batch
          * list file (tool/batch.c), not from the command line. */
@@ -2340,7 +2572,7 @@ int main(int argc, char **argv)
         }
     } else {
         char rel[96];
-        default_out(image, rel, sizeof rel, linux_target);
+        default_out(image, rel, sizeof rel, android_target ? ".apk" : linux_target ? "" : ".exe");
         if (make_abs(rel, out, sizeof out) != 0) {
             fprintf(stderr, "sallyport: the output path is too long\n");
             return 2;
@@ -2469,14 +2701,12 @@ int main(int argc, char **argv)
             ram_seen++;
         conflicts += conflict[a];
     }
+    tc13_count(&m.bus);
     printf("captured %lu ROM and %lu RAM instruction addresses, %lu more from the ROM flow, %lu from the ROM scan, "
            "%lu from the RAM scan\n",
            rom_seen, ram_seen, added, scanned, ram_scanned);
-    if (conflicts) {
-        snprintf(msg, sizeof msg, "%lu RAM addresses had more than one opcode; they are not translated (v0.4)",
-                 conflicts);
-        warn(msg);
-    }
+    if (conflicts)
+        printf("%lu RAM addresses had more than one opcode: each opcode gets a variant (FR-49)\n", conflicts);
     if (io_steps) {
         snprintf(msg, sizeof msg, "%lu CPU steps at I/O addresses were not translated", io_steps);
         warn(msg);
@@ -2489,15 +2719,41 @@ int main(int argc, char **argv)
     snprintf(rsp, sizeof rsp, "%s/link.rsp", work);
     if (generate(gen_c, pal))
         return 1;
-    if (compile(gen_c, out, rsp, linux_target))
+    if (android_target) {
+        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, linux_target ? "" : ".exe");
+    } else if (linux_target != HOST_LINUX) {
+        /* FR-04: the output is for the other OS, so it cannot run here. The
+         * co-simulation uses a host build of the same generated C, and the
+         * report says that the output was not run on its target. */
+        char rsp_x[PATH_CAP + 16];
+        snprintf(rsp_x, sizeof rsp_x, "%s/link-%s.rsp", work, linux_target ? "linux" : "windows");
+        if (compile(gen_c, out, rsp_x, linux_target))
+            return 1;
+        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, HOST_LINUX ? "" : ".exe");
+    } else {
+        snprintf(host_exe, sizeof host_exe, "%s", out);
+    }
+    if (compile(gen_c, host_exe, rsp, android_target ? linux_target : HOST_LINUX))
         return 1;
+    if (android_target) {
+        char label[96];
+        const char *b = out, *q;
+        size_t n;
+        for (q = out; *q; q++)
+            if (*q == '/' || *q == '\\')
+                b = q + 1;
+        n = strcspn(b, ".");
+        snprintf(label, sizeof label, "%.*s", (int)(n < 64 ? n : 64), b);
+        if (sp_android_build(gen_c, work, out, image_sha, label))
+            return 1;
+    }
     printf("wrote %s\n", out);
 
     if (verify) {
         printf("co-simulation (TC-04): %u runs\n", nruns);
         fflush(stdout);
         for (i = 0; i < nruns; i++) {
-            verify_run(out, &runs[i], frames);
+            verify_run(host_exe, &runs[i], frames);
             printf("  %-24s %s\n", runs[i].name, runs[i].result);
             if (strcmp(runs[i].result, "same") != 0)
                 cosim_ok = 0;
@@ -2505,11 +2761,34 @@ int main(int argc, char **argv)
         if (!cosim_ok)
             warn("co-simulation did not pass for each run (see the run list)");
     }
+    if (verify && device) {
+        printf("Android device (TC-33): %u runs\n", nruns);
+        if (sp_android_device_prepare(work, image_sha, why, sizeof why) != 0) {
+            fprintf(stderr, "sallyport: --device: %s\n", why);
+            return 1;
+        }
+        for (i = 0; i < nruns; i++) {
+            char dmsg[160];
+            int rc = sp_android_device_verify(image_sha, runs[i].rec_path, runs[i].resume ? resume_path : NULL, frames,
+                                              &runs[i].d_all, &runs[i].d_audio, dmsg, sizeof dmsg);
+            if (rc == 0)
+                snprintf(runs[i].d_result, sizeof runs[i].d_result, "%s",
+                         (runs[i].d_all == runs[i].all && runs[i].d_audio == runs[i].audio) ? "same" : "different");
+            else
+                snprintf(runs[i].d_result, sizeof runs[i].d_result, "%s", dmsg);
+            printf("  %-24s %s\n", runs[i].name, runs[i].d_result);
+            if (strcmp(runs[i].d_result, "same") != 0)
+                device_ok = 0;
+        }
+        if (!device_ok)
+            warn("the device check (TC-33) did not pass for each run");
+    }
 
     memset(&ri, 0, sizeof ri);
     ri.image_path = image;
     ri.out = out;
     ri.target = target;
+    ri.cross = !android_target && linux_target != HOST_LINUX;
     ri.os_path = os_path;
     ri.pal = pal;
     ri.os_override = os_override;
@@ -2527,11 +2806,13 @@ int main(int argc, char **argv)
     ri.db_merges = db.merges;
     snprintf(txt, sizeof txt, "%s.report.txt", out);
     snprintf(json, sizeof json, "%s.report.json", out);
-    if (write_report(&ri, txt, json, cosim_ok)) {
+    if (write_report(&ri, txt, json, cosim_ok, device_ok)) {
         fprintf(stderr, "sallyport: cannot write the report\n");
         return 1;
     }
     printf("report: %s\n", txt);
     printf("co-simulation: %s\n", !verify ? "not run" : cosim_ok ? "pass" : "FAIL");
-    return verify && !cosim_ok ? 3 : 0;
+    if (verify && device)
+        printf("Android device: %s\n", device_ok ? "pass" : "FAIL");
+    return verify && (!cosim_ok || !device_ok) ? 3 : 0;
 }

@@ -9,7 +9,11 @@ set(SALLY_ATARI800_BUILD "${_sally_a8_build}"
     CACHE PATH "atari800 7.2.1 libatari800 build folder")
 set(SALLY_ATARI800_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/atari800-7.2.1/src"
     CACHE PATH "atari800 7.2.1 source folder (for libatari800.h)")
-if(MSVC)
+if(CMAKE_SYSTEM_NAME MATCHES "^(MSYS|CYGWIN)")
+  # msys/Cygwin gcc is not WIN32, so the folder above is the Linux (ELF)
+  # build, which this linker cannot use. There is no msys libatari800 build.
+  message(STATUS "sp_oracle: not built with msys/Cygwin gcc (use a zig preset for TC-03)")
+elseif(MSVC)
   # The libatari800 archive is a zig cc (MinGW) build, and wrap_symbol.cmake
   # uses the 'ar x' command, which lib.exe does not have. Use a zig preset.
   message(STATUS "sp_oracle: not built with MSVC (use a zig preset for TC-03)")

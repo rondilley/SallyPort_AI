@@ -2,7 +2,7 @@
 
 SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64 or Linux x86-64.
 
-The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code. The executable has no emulator, no CPU interpreter and no ROM file.
+The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code. The Atari chips run in a cycle-exact hardware library. The executable has no CPU interpreter and no ROM file.
 
 The first name of the project was Recart. The owner changed the name to SallyPort on 2026-12-05 and moved the project to the folder `SallyPort_AI` on 2026-12-06.
 

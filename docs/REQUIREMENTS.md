@@ -53,6 +53,7 @@ The words "native executable" in this document mean a self-contained, per-game n
 - **FR-04 [Scale v0.4]** The tool MUST build for the other OS target from each of the two hosts (Windows host to Linux output, and Linux host to Windows output). Origin: research.
 - **FR-05 [MVP v0.3]** The tool MUST have a batch mode that ports and tests a folder of images. The batch mode MUST write one status row for each title. Origin: VISION Bet 5.
 - **FR-06 [MVP v0.2]** The tool MUST let the user override detected configuration values (machine model, NTSC/PAL, OS build, BASIC on or off) on the command line. It MUST record the override in the port report. Origin: research.
+- **FR-07 [Android]** The tool MUST make an Android package (APK) for arm64-v8a from one image with one command (`sallyport port <image> --target android`). The APK MUST be signed with a local key that is not in the repository. No string from the image goes into the manifest (invariant 6). Origin: owner, decision 22.
 
 ### 1.2 Image formats
 
@@ -125,6 +126,8 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **FR-53 [MVP v0.2]** The executable MUST output POKEY audio at 48 kHz (or the device rate) with no sound interruptions that the user can hear in usual operation. Origin: owner.
 - **FR-54 [vNext]** The executable SHOULD support paddles (analog stick) and lightgun (mouse) titles. Origin: owner, research.
 - **FR-55 [MVP v0.2]** The executable MUST pause when the window is not active (configurable). It MUST NOT run the game faster or slower than the original frame rate. Origin: owner.
+- **FR-56 [Android]** The Android executable MUST show touch controls on the screen: movement (a virtual joystick) on the left of the game picture and fire on the right. It MUST also give the Start, Select, Option and Reset console keys, and a small exit button (owner, 2026-12-13). The touch controls MUST send input only through the shared input path, as the keyboard and the gamepad do (AR-05). Origin: owner, decision 22.
+- **FR-57 [Android]** The Android executable MUST pause the game and the audio when it goes to the background, and continue when it comes back. Origin: decision 22.
 
 ### 1.7 Enhancement
 
@@ -160,6 +163,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **NFR-06 [MVP]** The Linux executable MUST run on the current Ubuntu LTS x86-64 desktop with X11 or Wayland. It MUST run with only the packages of a usual desktop installation. Origin: research. Owner decision 15 (2026-12-07) replaced Ubuntu 22.04 with the current LTS.
 - **NFR-07 [MVP]** The Windows executable MUST run on Windows 11 x86-64 with no runtime installs. Origin: owner.
 - **NFR-08 [Scale]** Audio and video MUST stay in sync for a 60-minute session with no drift correction artifacts that the user can hear. Origin: research.
+- **NFR-09 [Android]** The Android executable MUST run at full speed on the owner's test tablet (Samsung Galaxy Tab S10 Lite, SM-X400, Android 17). The minimum Android version is API level 26. Origin: owner, decision 22.
 
 ---
 
@@ -275,7 +279,8 @@ Each milestone has a gate. The next milestone does not start until the gate pass
 |---------|--------|----------|------|
 | v0.1 | Foundation: truth | Development emulator, headless: hardware library (ANTIC, GTIA, POKEY, PIA, bus, memory map) plus the interpreter from the micro-op definition. 800 48K NTSC, AltirraOS 800, 8K/16K cartridges, libatari800 oracle harness, determinism. | TC-02, TC-01 (headless), TC-03 on the 5 standard cartridges on the development emulator, TC-10 measured, TC-32 inspection |
 | v0.2 | Foundation: first native port | Capture (FR-40, FR-46) and translator (FR-41, FR-42, FR-44, AR-03, AR-04) for standard 8K/16K cartridges. Output executable with the hardware library and no interpreter (AR-07, OPR-06). SDL3 window, input, audio, stage 1 (graphics FR-60 to FR-62, audio FR-68, FR-69), register log, port command, Windows and Linux builds | TC-04 at 0 differences. TC-03 of the translated executable on the 5 standard cartridges (decision 16). TC-14 (no interpreter on an output link line). TC-22 and TC-30 as local tests. Owner play session on the MVP cartridges (decision 17) |
-| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-20 for CART and XEX. The batch mode has levels a and b, with no corpus run in the gate (decisions 19 and 21) |
+| v0.3 | Foundation: XEX and capture loop | XEX loader trap (no DOS disk), capture database across runs (FR-48), `sallyport play` (FR-45), missed-code stop with snapshot and `--resume-capture` (FR-47, FR-48), batch mode, XL 64K model, corpus status levels | TC-03 and TC-04 on the MVP reference XEX titles. TC-12 for the MVP reference set. TC-20 for CART and XEX. The batch mode has levels a and b, with no corpus run in the gate (decisions 19 and 21). Closed on 2026-12-13: the owner removed the open items (decision 23) |
+| A1 | Android (decision 22) | Started on 2026-12-13 (decision 23). `--target android` (FR-07): NDK compiler, SDL3 for Android, APK for arm64-v8a. Touch controls (FR-56), background pause (FR-57), missed-code report that adb can get | TC-33 on the 5 MVP reference cartridges. TC-34: the owner plays the APKs on the test tablet. Closed on 2026-12-13 (decision 24) |
 | v0.4 | Breadth: self-modifying code | Operand-dynamic translation and code variants (FR-49), guards (FR-43), corpus statistics of run-time code (TC-13), cross-target build (FR-04) | TC-13 statistics for the MVP reference set and the cartridge and XEX classes. TC-03 and TC-04 at 0 differences on the reference titles that TC-13 shows to have run-time code |
 | v0.5 | Breadth | XEGS cartridges, SIO service (SIOV trap), k-file ATR through OS boot, 130XE, PAL | TC-03 and TC-04 on the Scale reference titles of these classes |
 | v0.6 | Breadth | Read-only bootable ATR, serial bus mode for custom loaders | Same, for bootable ATR |
@@ -293,7 +298,7 @@ All milestones from v0.2 gate on the translated executable, not on the developme
 | Item | Reason | Re-entry point |
 |------|--------|----------------|
 | Atari 2600, 5200, 7800 | Owner | A new project |
-| macOS, ARM64, web output | Not in the owner scope | After v1.0, owner decision |
+| macOS, web output | Not in the owner scope | After v1.0, owner decision |
 | Atari ROMs that the tool ships or downloads | Owner, copyright | Never |
 | Cheats, trainers, logic changes | Owner: the logic stays exact | Never |
 | AI-generated art | VISION 6 | Owner decision |

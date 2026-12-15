@@ -2,28 +2,32 @@
 # interpreter for the capture. The executables that it writes do not: their
 # link line has libsally, the runtime and SDL3 only (AR-07).
 #
-# v0.2: Windows x86-64 and Linux x86-64 outputs, zig cc. The tool makes
-# outputs for its own host only (FR-04 is v0.4). SDL3 is a static build of
-# the pinned source (third_party/manifest.toml, sdl3) in SALLY_SDL3_DIR.
+# Windows x86-64 and Linux x86-64 outputs, zig cc. SDL3 is a static build of
+# the pinned source (third_party/manifest.toml, sdl3) in SALLY_SDL3_DIR. From
+# v0.4 (FR-04) the tool also makes outputs for the other OS, with the SDL3
+# static build of that OS in SALLY_SDL3_OTHER_DIR.
 
 if(NOT ZIG_EXE)
   return()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
   set(_sally_sdl3_default "${PROJECT_SOURCE_DIR}/build/sdl3-zig-windows")
+  set(_sally_sdl3_other "${PROJECT_SOURCE_DIR}/build/sdl3-zig-linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(_sally_sdl3_default "${PROJECT_SOURCE_DIR}/build/sdl3-zig-linux")
+  set(_sally_sdl3_other "${PROJECT_SOURCE_DIR}/build/sdl3-zig-windows")
 else()
   return()
 endif()
 
 set(SALLY_SDL3_DIR "${_sally_sdl3_default}" CACHE PATH "SDL3 static build folder")
+set(SALLY_SDL3_OTHER_DIR "${_sally_sdl3_other}" CACHE STRING "SDL3 static build folder of the other OS (FR-04)")
 set(SALLY_SDL3_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/SDL3-3.4.22" CACHE PATH "SDL3 source folder")
 
 # The tool also has the shared platform layer, for `sallyport play` (FR-45).
-add_executable(sallyport sallyport.c batch.c sp_sha256.c capdb.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
+add_executable(sallyport sallyport.c batch.c sp_sha256.c capdb.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
   ${PROJECT_SOURCE_DIR}/runtime/sp_input.c ${PROJECT_SOURCE_DIR}/platform/sp_sdl.c
-  ${PROJECT_SOURCE_DIR}/platform/sp_audio.c)
+  ${PROJECT_SOURCE_DIR}/platform/sp_audio.c ${PROJECT_SOURCE_DIR}/platform/sp_touch.c)
 target_include_directories(sallyport PRIVATE ${PROJECT_SOURCE_DIR}/runtime ${PROJECT_SOURCE_DIR}/platform
   ${SALLY_SDL3_SRC}/include)
 target_link_libraries(sallyport PRIVATE sally sally_interp sally_media ${SALLY_SDL3_DIR}/libSDL3.a)
@@ -39,7 +43,44 @@ target_compile_definitions(sallyport PRIVATE
   "SP_SRC_DIR=\"${PROJECT_SOURCE_DIR}\""
   "SP_LIBSALLY=\"$<TARGET_FILE:sally>\""
   "SP_SDL3_LIB=\"${SALLY_SDL3_DIR}/libSDL3.a\""
-  "SP_SDL3_INC=\"${SALLY_SDL3_SRC}/include\"")
+  "SP_SDL3_LIB_OTHER=\"${SALLY_SDL3_OTHER_DIR}/libSDL3.a\""
+  "SP_SDL3_INC=\"${SALLY_SDL3_SRC}/include\""
+  "SP_SALLY_VERSION=\"${PROJECT_VERSION}\"")
+
+# A1 (decision 22): the Android target. The paths come from SALLY_ANDROID_SDK
+# at configure time; the newest NDK in <sdk>/ndk is used. With no SDK, the tool
+# builds and --target android gives a clear error (tool/android.c).
+# SALLY_ANDROID_SDK: give it on the configure line if cmake does not receive
+# ANDROID_HOME (the msys cmake of this Windows computer does not).
+set(SALLY_ANDROID_SDK "$ENV{ANDROID_HOME}" CACHE STRING "Android SDK folder (A1); empty: no Android target")
+set(_sally_android_sdk "${SALLY_ANDROID_SDK}")
+if(_sally_android_sdk)
+  # Not file(TO_CMAKE_PATH): the msys cmake reads the ':' of C:/ as a list separator.
+  string(REPLACE "\\" "/" _sally_android_sdk "${_sally_android_sdk}")
+endif()
+if(_sally_android_sdk AND EXISTS "${_sally_android_sdk}/platforms/android-34/android.jar"
+   AND EXISTS "${_sally_android_sdk}/build-tools/34.0.0")
+  # SALLY_ANDROID_NDK: empty means the newest folder in <sdk>/ndk. Give it
+  # on the configure line for the msys cmake, which cannot search a C:/ path.
+  set(SALLY_ANDROID_NDK "" CACHE STRING "Android NDK folder (A1); empty: the newest in <sdk>/ndk")
+  if(SALLY_ANDROID_NDK)
+    set(_sally_ndks "${SALLY_ANDROID_NDK}")
+  else()
+    file(GLOB _sally_ndks LIST_DIRECTORIES true "${_sally_android_sdk}/ndk/*")
+    list(SORT _sally_ndks COMPARE NATURAL)
+  endif()
+  list(LENGTH _sally_ndks _sally_ndk_count)
+  if(_sally_ndk_count GREATER 0)
+    list(GET _sally_ndks -1 _sally_ndk)
+    string(REPLACE "\\" "/" _sally_ndk "${_sally_ndk}")
+    message(STATUS "SallyPort Android target: SDK ${_sally_android_sdk}, NDK ${_sally_ndk}")
+    target_compile_definitions(sallyport PRIVATE
+      "SP_ANDROID_SDK=\"${_sally_android_sdk}\""
+      "SP_ANDROID_NDK=\"${_sally_ndk}\""
+      "SP_ANDROID_BUILD_TOOLS=\"34.0.0\""
+      "SP_ANDROID_PLATFORM=\"android-34\"")
+  endif()
+endif()
 
 # v0.3 P3: the capture database format.
 add_executable(test_capdb ${PROJECT_SOURCE_DIR}/tests/test_capdb.c capdb.c)

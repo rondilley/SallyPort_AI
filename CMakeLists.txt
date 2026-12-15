@@ -229,6 +229,15 @@ target_link_libraries(test_rec PRIVATE sally_media)
 target_compile_options(test_rec PRIVATE ${SALLY_WARNINGS})
 add_test(NAME rec COMMAND test_rec)
 
+# A1: the touch controls on the screen (FR-56), pure logic with no SDL.
+add_executable(test_touch tests/test_touch.c platform/sp_touch.c)
+target_include_directories(test_touch PRIVATE platform)
+target_compile_options(test_touch PRIVATE ${SALLY_WARNINGS})
+if(NOT MSVC)
+  target_link_libraries(test_touch PRIVATE m)
+endif()
+add_test(NAME touch COMMAND test_touch)
+
 # v0.3 P6: the XL/XE 64K model (FR-25b).
 add_executable(test_xl tests/test_xl.c)
 target_link_libraries(test_xl PRIVATE sally_interp)

@@ -1,8 +1,10 @@
 /*
  * test_xl.c - the XL/XE 64K model (FR-25b, v0.3 P6): the memory map of
  * each port B bit, cartridge and BASIC priority, input bits as 1, writes to
- * ROM addresses, the XL Reset key, and a snapshot with the OS ROM off.
- * HWREF: Altirra HRM 2.4, 2.5 "I/O direction", 2.6 "Bank switching".
+ * ROM addresses, the XL Reset key, a snapshot with the OS ROM off, and the
+ * pulled-up data bus.
+ * HWREF: Altirra HRM 2.3 "Floating data bus", 2.4, 2.5 "I/O direction",
+ * 2.6 "Bank switching".
  *
  * The images are synthetic patterns (no Atari code), except the optional
  * boot check: with an argument (the folder of the pinned AltirraOS XL
@@ -156,6 +158,41 @@ static void test_reset_key(void)
     CHECK(m.pia.in_b == 0xFF);
 }
 
+/* An XL read that no device decodes gives $FF (pull-up resistors); the 800
+ * gives the floating bus value of the previous cycle. Also for ANTIC DMA,
+ * and after a snapshot load. */
+static void test_pulled_up_bus(void)
+{
+    static const uint16_t addrs[] = {0xD100, 0xD500, 0xD5FF, 0xD600, 0xD7FF};
+    size_t i, n = sally_state_size();
+    uint8_t *s = malloc(n);
+    const char *err = "";
+    images();
+    CHECK(s != NULL);
+    if (s == NULL)
+        return;
+    CHECK(sally_machine_power_on_xl(&m, os, sizeof os, NULL, 0, NULL, 0, 0, reset) == 0);
+    CHECK(m.bus.unmapped_ff == 1);
+    for (i = 0; i < sizeof addrs / sizeof addrs[0]; i++) {
+        sally_bus_write(&m.bus, 0x0080, 0x5A);
+        CHECK(sally_bus_read(&m.bus, addrs[i]) == 0xFF);
+        sally_bus_write(&m.bus, 0x0080, 0x5A);
+        CHECK(sally_bus_dma_read(&m.bus, addrs[i]) == 0xFF);
+    }
+    /* A snapshot keeps the rule of the machine that loads it. */
+    m.bus.unmapped_ff = 0;
+    CHECK(sally_state_save(&m, s, n) == n);
+    CHECK(sally_machine_power_on_xl(&m2, os, sizeof os, NULL, 0, NULL, 0, 0, reset) == 0);
+    CHECK(sally_state_load(&m2, s, n, &err) == 0);
+    CHECK(m2.bus.unmapped_ff == 1);
+    /* The 800 bus floats. */
+    CHECK(sally_machine_power_on(&m, os, SALLY_OS_800_LEN, NULL, 0, 0, reset) == 0);
+    CHECK(m.bus.unmapped_ff == 0);
+    sally_bus_write(&m.bus, 0x0080, 0x5A);
+    CHECK(sally_bus_read(&m.bus, 0xD500) == 0x5A);
+    free(s);
+}
+
 static void test_snapshot(void)
 {
     size_t n = sally_state_size();
@@ -221,6 +258,7 @@ int main(int argc, char **argv)
     test_basic_and_cart();
     test_reset_key();
     test_snapshot();
+    test_pulled_up_bus();
     if (argc > 1)
         failures += boot(argv[1]);
     if (failures) {

@@ -43,6 +43,10 @@ static int power_on(sally_machine *m, const uint8_t *os, size_t os_len, const ui
 
     sally_bus_init(&m->bus);
     m->bus.trace = NULL;
+    /* HWREF: Altirra HRM 2.3 "Floating data bus": the XL (the 800XL of
+     * FR-25b) has pull-up resistors on the data bus, so a read that no
+     * device decodes gives $FF. The 400/800 bus floats. */
+    m->bus.unmapped_ff = (uint8_t)(xl != 0);
     if (xl) {
         if (sally_bus_map_xl(&m->bus, m->os, os_len, m->basic_len ? m->basic : NULL, m->basic_len,
                              cart_len ? m->cart : NULL, cart_len) != 0)

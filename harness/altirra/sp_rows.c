@@ -40,6 +40,7 @@ static sp_xex_img xi;
 static uint8_t os[SALLY_OS_XL_LEN];
 static int xl;
 static sally_io_dev core_pokey;
+static int hold_option;
 
 static uint8_t *feed;
 static size_t feed_n, feed_i, feed_short;
@@ -97,13 +98,26 @@ static int load_feed(const char *path)
     return 0;
 }
 
+/* Altirra 4.40 on XL hardware also releases the held OPTION key when a
+ * port B write maps the self-test ROM (bit 7 = 0): by then the XL OS has read
+ * OPTION (src/Altirra/source/simulator.cpp, UpdateBanking). The step after
+ * the write is the same instruction boundary. */
+static void rows_step(sally_cpu *c, sally_bus *b)
+{
+    sp_xex_step(c, b);
+    if (hold_option && xl && !(b->portb & 0x80u)) {
+        sally_gtia_set_console(&m.gtia, 2, 0);
+        hold_option = 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *os_path = NULL, *cart_path = NULL, *rec_path = NULL, *out_path = NULL, *feed_path = NULL;
     const char *xex_path = NULL, *seg_out = NULL;
     unsigned long frames = 0, f;
     FILE *o;
-    int i, hold_option;
+    int i;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--os") && i + 1 < argc)
@@ -178,7 +192,8 @@ int main(int argc, char **argv)
      * to the end of the first frame with playfield DMA on, except with a
      * diagnostic cartridge ($BFFD bit 7) (src/Altirra/source/simulator.cpp,
      * SetupAutoHeldButtons and the frame-end code). The core gets the same
-     * CONSOL input in --xl mode. */
+     * CONSOL input in --xl mode, and the release at a port B write
+     * (rows_step). */
     hold_option = xl && (cart.len == 0 || cart.data[cart.len - 3] < 0x80u);
     sp_xex_start(&sp_xex_state, xi.data, xi.seg, xex_path ? xi.nseg : 0u);
     fprintf(o, "SPCORE1 %lu\n", frames);
@@ -189,7 +204,7 @@ int main(int argc, char **argv)
         sally_machine_set_input(&m, &in);
         if (hold_option)
             sally_gtia_set_console(&m.gtia, 2, 1);
-        sally_machine_run_frame(&m, sp_xex_step);
+        sally_machine_run_frame(&m, rows_step);
         if (hold_option && (m.antic.dmactl & 0x03u))
             hold_option = 0;
         for (r = 0; r < SALLY_FB_H; r++) {

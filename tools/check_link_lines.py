@@ -4,8 +4,8 @@
 Reads the link commands that CMake writes for each target in
 <build>/**/CMakeFiles/<target>.dir/: link.txt (Unix and MinGW Makefiles), or
 build.make (NMake Makefiles), and the response files (*.rsp) that they use.
-It also reads the compiler response file of each port (<out>.work/link.rsp,
-written by sallyport port) under BUILD_DIR, and each file given with
+It also reads the compiler response files of each port (<out>.work/link.rsp,
+and <out>.work/android/libmain.rsp and verify.rsp, written by sallyport port) under BUILD_DIR, and each file given with
 --port-rsp. A port response file is an output link line.
 Fails (exit 1) if:
   - a target outside harness/ links libatari800 or a different GPL library (OPR-05);
@@ -60,10 +60,18 @@ def is_output(target):
 
 
 def find_port_rsp(build_dir):
-    """Yield the response files of ports: link.rsp in a folder that ends with .work."""
+    """Yield the response files of ports: link.rsp in a folder that ends with .work,
+    link-linux.rsp and link-windows.rsp there (cross-target outputs, FR-04),
+    and libmain.rsp and verify.rsp in its android/ folder (A1, tool/android.c)."""
     for dirpath, _dirs, names in os.walk(build_dir):
-        if dirpath.endswith(".work") and "link.rsp" in names:
-            yield os.path.join(dirpath, "link.rsp")
+        if dirpath.endswith(".work"):
+            for n in ("link.rsp", "link-linux.rsp", "link-windows.rsp"):
+                if n in names:
+                    yield os.path.join(dirpath, n)
+        if os.path.basename(dirpath) == "android" and os.path.dirname(dirpath).endswith(".work"):
+            for n in ("libmain.rsp", "verify.rsp"):
+                if n in names:
+                    yield os.path.join(dirpath, n)
 
 
 def check_port_rsp(path):

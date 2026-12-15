@@ -16,7 +16,12 @@
  *
  * At missed code, both modes write a report (media/report.h) to the user
  * data folder: the SDL preference path "SallyPort/<image SHA-256>" (SR-03).
- * Then they stop with exit code 3 (FR-47).
+ * On Android it is the app external files folder, so that `adb pull` can
+ * get it. Then they stop with exit code 3 (FR-47).
+ *
+ * With SP_HEADLESS defined, the file compiles with no SDL: only --verify and
+ * --about operate, and the report goes into the current folder. The port
+ * tool uses this build to run --verify on an Android device (TC-33).
  */
 #include "sp_runtime.h"
 
@@ -24,8 +29,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef SP_HEADLESS
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#endif
 
 #include "cpu_ops.h"
 #include "rec.h"
@@ -92,6 +99,37 @@ const sally_audio_log *sp_rt_channel_log(unsigned ch)
     return &chan_log[ch & 3u];
 }
 
+/* The folder for the missed-code report, with a separator at the end, in a
+ * buffer from malloc. NULL with the cause in report_path. */
+static char *report_dir(void)
+{
+    char *dir = NULL;
+#if defined(SP_HEADLESS)
+    dir = malloc(3);
+    if (dir != NULL)
+        memcpy(dir, "./", 3);
+#elif defined(SDL_PLATFORM_ANDROID)
+    const char *ext = SDL_GetAndroidExternalStoragePath();
+    if (ext != NULL && (dir = malloc(strlen(ext) + 2)) != NULL) {
+        memcpy(dir, ext, strlen(ext));
+        memcpy(dir + strlen(ext), "/", 2);
+    }
+#else
+    char *p = SDL_GetPrefPath("SallyPort", sp_gen_image_sha256);
+    if (p != NULL && (dir = malloc(strlen(p) + 1)) != NULL)
+        memcpy(dir, p, strlen(p) + 1);
+    SDL_free(p);
+#endif
+    if (dir == NULL) {
+#ifdef SP_HEADLESS
+        snprintf(report_path, sizeof report_path, "(no report: out of memory)");
+#else
+        snprintf(report_path, sizeof report_path, "(no report: no user data folder: %s)", SDL_GetError());
+#endif
+    }
+    return dir;
+}
+
 /* Writes the missed-code report (FR-47). The machine is at the instruction
  * boundary of the missed code: the dispatcher and the RAM guard stop before
  * the opcode fetch. Returns 0, or -1 with the cause in report_path. */
@@ -127,14 +165,12 @@ static int write_report(const sally_machine *m)
         snprintf(report_path, sizeof report_path, "(no report: internal error)");
         goto done;
     }
-    dir = SDL_GetPrefPath("SallyPort", sp_gen_image_sha256);
-    if (dir == NULL) {
-        snprintf(report_path, sizeof report_path, "(no report: no user data folder: %s)", SDL_GetError());
+    dir = report_dir();
+    if (dir == NULL)
         goto done;
-    }
     i = (unsigned)snprintf(report_path, sizeof report_path, "%smissed-code-f%llu-%04X.sprep", dir,
                            (unsigned long long)r.frame, (unsigned)r.pc);
-    SDL_free(dir);
+    free(dir);
     if (i >= sizeof report_path) {
         snprintf(report_path, sizeof report_path, "(no report: the path is too long)");
         goto done;
@@ -329,6 +365,7 @@ static int verify(sally_machine *m, unsigned long frames, const char *resume)
 
 static sally_machine machine;
 
+#ifndef SP_HEADLESS
 /* The host of the platform layer: translated code (sp_platform.h). */
 static char help_text[2048];
 
@@ -349,6 +386,7 @@ static const char *host_error(void *ctx)
     (void)ctx;
     return sp_rt_error();
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -379,6 +417,12 @@ int main(int argc, char **argv)
         report_mode = SALLY_REPORT_VERIFY;
         return verify(&machine, frames, resume);
     }
+#ifdef SP_HEADLESS
+    (void)pause_on_focus_loss;
+    (void)title;
+    fprintf(stderr, "this headless build has only --verify and --about\n");
+    return 2;
+#else
     if (argc > 0 && argv[0] != NULL) {
         const char *s = strrchr(argv[0], '\\');
         const char *t = strrchr(argv[0], '/');
@@ -399,4 +443,5 @@ int main(int argc, char **argv)
         h.error = host_error;
         return sp_platform_main(&machine, title, pause_on_focus_loss, &h);
     }
+#endif
 }

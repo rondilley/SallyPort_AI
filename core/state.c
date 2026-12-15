@@ -315,6 +315,7 @@ int sally_state_load(sally_machine *m, const uint8_t *buf, size_t len, const cha
         sally_bus_clock_fn clock = m->bus.clock;
         void *clock_ctx = m->bus.clock_ctx;
         const uint8_t *xl_os = m->bus.xl_os, *xl_basic = m->bus.xl_basic, *xl_cart = m->bus.xl_cart;
+        uint8_t unmapped_ff = m->bus.unmapped_ff; /* a property of the machine model */
         /* The (void *) casts stop MSVC C4090: the elements are pointers to
            const bytes, not const pointers. */
         memcpy((void *)page_rom, m->bus.page_rom, sizeof page_rom);
@@ -332,6 +333,7 @@ int sally_state_load(sally_machine *m, const uint8_t *buf, size_t len, const cha
         m->bus.xl_os = xl_os;
         m->bus.xl_basic = xl_basic;
         m->bus.xl_cart = xl_cart;
+        m->bus.unmapped_ff = unmapped_ff;
         if (m->bus.xl)
             sally_bus_set_portb(&m->bus, m->bus.portb);
     }

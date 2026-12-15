@@ -5,6 +5,10 @@
  *
  * Usage: sp_run --os FILE --cart FILE --frames N [--rec FILE] [--every K]
  */
+#if defined(__CYGWIN__) && !defined(_POSIX_C_SOURCE)
+/* msys and Cygwin have no C11 timespec_get: use POSIX clock_gettime. */
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +26,11 @@ static sally_audio_log alog;
 static double now_s(void)
 {
     struct timespec ts;
+#if defined(__CYGWIN__)
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+#else
     timespec_get(&ts, TIME_UTC);
+#endif
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 

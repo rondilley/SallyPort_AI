@@ -9,6 +9,9 @@
  * Data for each address (the capture data of tool/sallyport.c):
  *   flags        SP_CAP_* bits
  *   opcode       the opcode at the first capture
+ *   opset        each opcode that a capture found at this address (a
+ *                256-bit map; FR-49 variants). An address with more than one
+ *                opcode gets SP_CAP_CONFLICT.
  *   indirect     IND_* kinds that got to this address
  *   exec_count   the highest count of one port (a merge keeps the larger
  *                value, so that a second merge of the same runs gives the
@@ -25,7 +28,16 @@
  *   144  u32 count   count of address records, 0 to 65536
  *   148  records     u16 address (each larger than the one before), u8 flags,
  *                    u8 opcode, u8 indirect, u32 exec_count, u32 first_frame
+ *        version 2 only:
+ *        u32 sets    count of opcode sets, 0 to 65536
+ *        sets        u16 address (each larger than the one before), 32-byte
+ *                    opcode map; only for a CONFLICT address, and the map has
+ *                    the opcode of the record and a minimum of 2 opcodes
  *   end  u64 FNV-1a check value of all bytes before it
+ *
+ * The tool reads version 1 too (before v0.4). Then each address gets only
+ * its first opcode. This is safe: at run time, an opcode that is not in the
+ * set gives the missed-code stop.
  *
  * The tool reads the file from the output folder, so the load treats it as
  * untrusted input: it checks each length and each field (SR-01).
@@ -36,10 +48,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SP_CAPDB_VERSION 1u
+#define SP_CAPDB_VERSION 2u
 #define SP_CAPDB_HDR 148u
 #define SP_CAPDB_REC 13u
-#define SP_CAPDB_MAX (SP_CAPDB_HDR + 65536u * SP_CAPDB_REC + 8u)
+#define SP_CAPDB_SET 34u
+#define SP_CAPDB_MAX (SP_CAPDB_HDR + 65536u * SP_CAPDB_REC + 4u + 65536u * SP_CAPDB_SET + 8u)
 
 enum {
     SP_CAP_SEEN = 0x01,     /* a capture run got to this instruction */
@@ -57,6 +70,7 @@ typedef struct sp_capdb {
     uint32_t merges;
     uint8_t flags[65536];
     uint8_t opcode[65536];
+    uint8_t opset[65536][32]; /* bit (op & 7) of byte (op >> 3) */
     uint8_t indirect[65536];
     uint32_t exec_count[65536];
     uint32_t first_frame[65536];
@@ -65,9 +79,13 @@ typedef struct sp_capdb {
 /* An empty database for an image and an OS image. */
 void sp_capdb_init(sp_capdb *db, const char *sha256, const char *os_sha256);
 
-/* Merges src into dst. A SEEN address with a different opcode in the two
- * gets SP_CAP_CONFLICT. */
+/* Merges src into dst. The opcode sets are joined. A SEEN address with more
+ * than one opcode gets SP_CAP_CONFLICT. */
 void sp_capdb_merge(sp_capdb *dst, const sp_capdb *src);
+
+/* The opcode set of a SEEN address into out (32 bytes). It always has the
+ * opcode of the record. Returns the count of opcodes in the set. */
+unsigned sp_capdb_opset(const sp_capdb *db, unsigned a, uint8_t out[32]);
 
 /* Count of addresses with SP_CAP_SEEN. */
 unsigned sp_capdb_seen(const sp_capdb *db);
