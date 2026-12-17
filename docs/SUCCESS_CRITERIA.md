@@ -128,6 +128,7 @@ Each requirement group maps to the criteria that prove it. A requirement with no
 | FR-26 (determinism) | TC-01 |
 | FR-30 to FR-34 (OS services) | TC-03, TC-05 (per class), BC-01 |
 | FR-40, FR-46 (capture) | TC-04, TC-12, TC-13 |
+| FR-59 (keyboard use and key capture) | TC-04 (a key run that the capture does not see), TC-12, TC-33 |
 | FR-41, FR-42, FR-44 (translation, interrupts) | TC-04, TC-03, TC-32 |
 | FR-43, FR-49 (guards, operand-dynamic code, variants) | TC-04, TC-03, TC-13 |
 | FR-45, FR-47, FR-48 (`sallyport play`, missed-code stop, capture database) | TC-12, TC-05 (levels c to f) |

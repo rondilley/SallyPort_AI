@@ -192,12 +192,14 @@ build/zig-linux-release/tool/sallyport port "<image>" --target android --device 
 The tool does these steps:
 
 1. It runs the game in the development emulator: attract mode, a scripted run, each input recording and 4 runs with seeded random input. Each run is 18000 frames (5 minutes of game time).
+   - One more run presses each Atari key (FR-59).
+   - If the game reads the keyboard, the tool does two more key runs. It also loads machine states that it saved during the runs, and from each state it presses each key. Thus a pause key or a quit key does not hide the code of the other keys.
 2. It translates each 6502 instruction that the runs found, and an instruction at each ROM address.
 3. It compiles the C with zig cc into one executable.
 4. It runs the executable in its headless `--verify` mode for each run and for one more seeded run. It compares the hashes with the development emulator (TC-04).
 5. It writes the report `game.exe.report.txt` and `game.exe.report.json`. The work files (generated C, link response file, recordings, capture data) go into `game.exe.work/`.
 
-A port takes approximately 4 to 12 minutes. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--machine 800|xl` (the machine model), `--resume-capture <report>` (continue after a missed-code stop), `--random-runs K`, `--seed S`, `--no-keys` (no key presses in the capture), `--no-rom-scan` and `--no-verify`.
+A port takes approximately 4 to 12 minutes. A port of a game that reads the keyboard is slower, because of the key runs. The batch mode does not press keys. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--machine 800|xl` (the machine model), `--resume-capture <report>` (continue after a missed-code stop), `--random-runs K`, `--seed S`, `--no-keys` (no key presses in the capture), `--no-rom-scan` and `--no-verify`.
 
 ### Games that need the Atari OS
 
