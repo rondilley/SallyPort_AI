@@ -7,10 +7,42 @@
 #include <string.h>
 
 #define PANEL_MIN 0.17f  /* minimum panel width, a part of the output width */
-#define BUTTON_H 0.12f   /* console key height, a part of the output height */
+#define BUTTON_H 0.085f  /* console key height, a part of the output height */
+#define BUTTON_W 0.60f   /* console key width, a part of the panel width */
 #define DEAD_ZONE 0.25f  /* part of the stick radius with no direction */
 #define DIAGONAL 0.414f  /* tan(22.5 degrees): 8 directions of 45 degrees */
 #define EXIT_SIZE 0.07f  /* exit button side, a part of the output height */
+#define KEY_H 0.075f     /* keyboard row height, a part of the output height */
+#define KEY_UNITS 15.0f  /* keyboard width in keys */
+
+/* The Atari 400/800 keyboard, 5 rows of 15 units. Columns: label, key code,
+ * modifier, row, width in units. The keys of a row are next to each other.
+ * HWREF: HRM 5.8 "Key codes", Table 11 (the same codes as atari_key in
+ * sp_sdl.c). */
+static const struct {
+    const char *label;
+    int16_t code;
+    uint8_t mod, row;
+    float w;
+} key_def[SP_TOUCH_KEYS] = {
+    {"ESC", 0x1C, 0, 0, 1}, {"1", 0x1F, 0, 0, 1}, {"2", 0x1E, 0, 0, 1}, {"3", 0x1A, 0, 0, 1},
+    {"4", 0x18, 0, 0, 1}, {"5", 0x1D, 0, 0, 1}, {"6", 0x1B, 0, 0, 1}, {"7", 0x33, 0, 0, 1},
+    {"8", 0x35, 0, 0, 1}, {"9", 0x30, 0, 0, 1}, {"0", 0x32, 0, 0, 1}, {"<", 0x36, 0, 0, 1},
+    {">", 0x37, 0, 0, 1}, {"BS", 0x34, 0, 0, 1}, {"BRK", -1, SP_TK_BREAK, 0, 1},
+    {"TAB", 0x2C, 0, 1, 1.5f}, {"Q", 0x2F, 0, 1, 1}, {"W", 0x2E, 0, 1, 1}, {"E", 0x2A, 0, 1, 1},
+    {"R", 0x28, 0, 1, 1}, {"T", 0x2D, 0, 1, 1}, {"Y", 0x2B, 0, 1, 1}, {"U", 0x0B, 0, 1, 1},
+    {"I", 0x0D, 0, 1, 1}, {"O", 0x08, 0, 1, 1}, {"P", 0x0A, 0, 1, 1}, {"-", 0x0E, 0, 1, 1},
+    {"=", 0x0F, 0, 1, 1}, {"RET", 0x0C, 0, 1, 1.5f},
+    {"CTRL", -1, SP_TK_CTRL, 2, 1.75f}, {"A", 0x3F, 0, 2, 1}, {"S", 0x3E, 0, 2, 1}, {"D", 0x3A, 0, 2, 1},
+    {"F", 0x38, 0, 2, 1}, {"G", 0x3D, 0, 2, 1}, {"H", 0x39, 0, 2, 1}, {"J", 0x01, 0, 2, 1},
+    {"K", 0x05, 0, 2, 1}, {"L", 0x00, 0, 2, 1}, {";", 0x02, 0, 2, 1}, {"+", 0x06, 0, 2, 1},
+    {"*", 0x07, 0, 2, 1}, {"CAPS", 0x3C, 0, 2, 1.25f},
+    {"SHIFT", -1, SP_TK_SHIFT, 3, 2.25f}, {"Z", 0x17, 0, 3, 1}, {"X", 0x16, 0, 3, 1}, {"C", 0x12, 0, 3, 1},
+    {"V", 0x10, 0, 3, 1}, {"B", 0x15, 0, 3, 1}, {"N", 0x23, 0, 3, 1}, {"M", 0x25, 0, 3, 1},
+    {",", 0x20, 0, 3, 1}, {".", 0x22, 0, 3, 1}, {"/", 0x26, 0, 3, 1}, {"INV", 0x27, 0, 3, 1},
+    {"SHIFT", -1, SP_TK_SHIFT, 3, 1.75f},
+    {"SPACE", 0x21, 0, 4, 11}, {"RETURN", 0x0C, 0, 4, 4},
+};
 
 static int inside(const sp_rect *r, float x, float y)
 {
@@ -22,9 +54,47 @@ static float min2(float a, float b)
     return a < b ? a : b;
 }
 
-void sp_touch_layout(sp_touch *t, float out_w, float out_h, float pic_aspect)
+/* The picture and the keyboard, between the panels. The panels do not
+ * change when the keyboard opens, so the stick and fire fingers stay. */
+static void place_center(sp_touch *t)
 {
-    float avail_w, pw, ph, bh, gap;
+    float avail_w = t->right.x - t->left.w, pic_h = t->out_h, x[5] = {0}, unit, rh;
+    unsigned i;
+    memset(&t->kbd, 0, sizeof t->kbd);
+    if (t->kbd_open) {
+        t->kbd.x = t->left.w;
+        t->kbd.w = avail_w;
+        t->kbd.h = t->out_h * KEY_H * 5.0f;
+        t->kbd.y = t->out_h - t->kbd.h;
+        pic_h = t->kbd.y;
+    }
+    t->picture.h = pic_h;
+    t->picture.w = pic_h * t->pic_aspect;
+    if (t->picture.w > avail_w) {
+        t->picture.w = avail_w;
+        t->picture.h = avail_w / t->pic_aspect;
+    }
+    t->picture.x = (t->out_w - t->picture.w) / 2.0f;
+    t->picture.y = (pic_h - t->picture.h) / 2.0f;
+    unit = t->kbd.w / KEY_UNITS;
+    rh = t->kbd.h / 5.0f;
+    for (i = 0; i < SP_TOUCH_KEYS; i++) {
+        sp_touch_key *k = &t->keys[i];
+        unsigned row = key_def[i].row;
+        k->label = key_def[i].label;
+        k->code = key_def[i].code;
+        k->mod = key_def[i].mod;
+        k->r.x = t->kbd.x + x[row] * unit;
+        k->r.y = t->kbd.y + (float)row * rh;
+        k->r.w = key_def[i].w * unit;
+        k->r.h = t->kbd_open ? rh : 0.0f;
+        x[row] += key_def[i].w;
+    }
+}
+
+void sp_touch_layout(sp_touch *t, float out_w, float out_h, float pic_aspect, int keyboard)
+{
+    float avail_w, pw, bh, gap, side;
     unsigned i;
     memset(t, 0, sizeof *t);
     t->out_w = out_w;
@@ -32,46 +102,44 @@ void sp_touch_layout(sp_touch *t, float out_w, float out_h, float pic_aspect)
     if (out_w <= 0.0f || out_h <= 0.0f || pic_aspect <= 0.0f)
         return;
     avail_w = out_w * (1.0f - 2.0f * PANEL_MIN);
-    ph = out_h;
-    pw = ph * pic_aspect;
-    if (pw > avail_w) {
-        pw = avail_w;
-        ph = pw / pic_aspect;
-    }
-    t->picture.w = pw;
-    t->picture.h = ph;
-    t->picture.x = (out_w - pw) / 2.0f;
-    t->picture.y = (out_h - ph) / 2.0f;
+    pw = min2(out_h * pic_aspect, avail_w);
+    t->pic_aspect = pic_aspect;
+    t->kbd_have = keyboard != 0;
     t->left.x = 0.0f;
     t->left.y = 0.0f;
-    t->left.w = t->picture.x;
+    t->left.w = (out_w - pw) / 2.0f;
     t->left.h = out_h;
-    t->right.x = t->picture.x + pw;
+    t->right.x = t->left.w + pw;
     t->right.y = 0.0f;
     t->right.w = out_w - t->right.x;
     t->right.h = out_h;
+    place_center(t);
 
-    /* Two console keys at the top of each panel, one under the other. */
+    /* The exit button in the top right corner of the screen, and the KEYS
+     * button in the top left corner. They are not on the picture. */
+    side = min2(out_h * EXIT_SIZE, t->right.w * 0.4f);
+    gap = side * 0.25f;
+    t->exit_btn.w = side;
+    t->exit_btn.h = side;
+    t->exit_btn.x = out_w - side - gap;
+    t->exit_btn.y = gap;
+    if (t->kbd_have) {
+        t->kbd_btn.x = gap;
+        t->kbd_btn.y = gap;
+        t->kbd_btn.w = side * 2.0f;
+        t->kbd_btn.h = side;
+    }
+
+    /* Two console keys in each panel, one under the other, below the row of
+     * the exit button. */
     bh = out_h * BUTTON_H;
-    gap = bh * 0.15f;
     for (i = 0; i < SP_TB_COUNT; i++) {
         const sp_rect *p = i < 2 ? &t->left : &t->right;
         sp_rect *b = &t->buttons[i];
-        b->x = p->x + p->w * 0.12f;
-        b->w = p->w * 0.76f;
-        b->y = gap + (float)(i % 2) * (bh + gap);
+        b->x = p->x + p->w * (1.0f - BUTTON_W) / 2.0f;
+        b->w = p->w * BUTTON_W;
+        b->y = side + 2.0f * gap + (float)(i % 2) * (bh + gap);
         b->h = bh;
-    }
-
-    /* The exit button: small, in the top right corner of the picture. A
-     * touch on the picture has no other function, so the button does not
-     * take space from the game controls. */
-    {
-        float side = min2(out_h * EXIT_SIZE, pw * 0.15f), margin = side * 0.25f;
-        t->exit_btn.w = side;
-        t->exit_btn.h = side;
-        t->exit_btn.x = t->picture.x + pw - side - margin;
-        t->exit_btn.y = t->picture.y + margin;
     }
 
     t->stick_r = min2(t->left.w * 0.30f, out_h * 0.16f);
@@ -91,6 +159,113 @@ static sp_touch_finger *find(sp_touch *t, uint64_t id)
     return NULL;
 }
 
+/* A queued press of this finger is up (or the finger is gone). */
+static void release_press(sp_touch *t, uint64_t id)
+{
+    unsigned i;
+    for (i = 0; i < t->q_count; i++) {
+        sp_touch_press *p = &t->q[(t->q_head + i) % SP_TOUCH_KEYQ];
+        if (p->id == id)
+            p->held = 0;
+    }
+}
+
+static int mod_held(const sp_touch *t, uint8_t mod)
+{
+    unsigned i;
+    for (i = 0; i < SP_TOUCH_FINGERS; i++)
+        if (t->f[i].role == SP_ROLE_KEY && t->keys[t->f[i].button].mod == mod)
+            return 1;
+    return 0;
+}
+
+static void press_key(sp_touch *t, uint64_t id, unsigned i)
+{
+    const sp_touch_key *k = &t->keys[i];
+    sp_touch_press *p;
+    if (k->mod == SP_TK_SHIFT || k->mod == SP_TK_CTRL) {
+        t->latch ^= k->mod;
+        t->latch_used &= (uint8_t)~k->mod;
+        return;
+    }
+    if (t->q_count == SP_TOUCH_KEYQ)
+        return;
+    p = &t->q[(t->q_head + t->q_count) % SP_TOUCH_KEYQ];
+    t->q_count++;
+    p->id = id;
+    p->code = k->code;
+    p->mods = (uint8_t)(k->mod | t->latch);
+    p->held = 1;
+    t->latch_used = t->latch;
+    /* A tap of Shift or Control is for one key only. */
+    if (!mod_held(t, SP_TK_SHIFT))
+        t->latch &= (uint8_t)~SP_TK_SHIFT;
+    if (!mod_held(t, SP_TK_CTRL))
+        t->latch &= (uint8_t)~SP_TK_CTRL;
+}
+
+/* A finger leaves. A Shift or Control that a finger held for a key goes off. */
+static void drop_finger(sp_touch *t, sp_touch_finger *f)
+{
+    if (f->role == SP_ROLE_KEY) {
+        uint8_t mod = t->keys[f->button].mod;
+        release_press(t, f->id);
+        memset(f, 0, sizeof *f);
+        if ((t->latch_used & mod) && !mod_held(t, mod))
+            t->latch &= (uint8_t)~mod;
+        return;
+    }
+    memset(f, 0, sizeof *f);
+}
+
+static void toggle_keyboard(sp_touch *t)
+{
+    unsigned i;
+    for (i = 0; i < SP_TOUCH_FINGERS; i++)
+        if (t->f[i].role == SP_ROLE_KEY)
+            drop_finger(t, &t->f[i]);
+    t->latch = t->latch_used = 0;
+    t->kbd_open = !t->kbd_open;
+    place_center(t);
+}
+
+void sp_touch_key_frame(sp_touch *t, int *code, uint8_t *mods)
+{
+    sp_touch_press *p = &t->q[t->q_head];
+    /* The active key goes up when its finger is up or a newer key waits. */
+    if (t->k_active && t->k_frames >= SP_TK_HOLD && (!p->held || t->q_count > 1)) {
+        t->k_active = 0;
+        t->k_gap = SP_TK_GAP;
+        t->q_head = (t->q_head + 1u) % SP_TOUCH_KEYQ;
+        t->q_count--;
+        p = &t->q[t->q_head];
+    }
+    if (!t->k_active && t->q_count > 0 && t->k_gap == 0) {
+        t->k_active = 1;
+        t->k_frames = 0;
+    }
+    if (t->k_gap > 0)
+        t->k_gap--;
+    *code = -1;
+    *mods = t->latch;
+    if (t->k_active) {
+        t->k_frames++;
+        *code = p->code;
+        *mods = p->mods;
+    }
+}
+
+int sp_touch_key_lit(const sp_touch *t, unsigned i)
+{
+    unsigned n;
+    if (t->keys[i].mod & t->latch)
+        return 1;
+    for (n = 0; n < SP_TOUCH_FINGERS; n++)
+        if (t->f[n].role == SP_ROLE_KEY && t->f[n].button == (int)i)
+            return 1;
+    return 0;
+}
+
 void sp_touch_down(sp_touch *t, uint64_t id, float x, float y)
 {
     sp_touch_finger *f = find(t, id);
@@ -104,6 +279,16 @@ void sp_touch_down(sp_touch *t, uint64_t id, float x, float y)
     }
     if (inside(&t->exit_btn, x, y))
         role = SP_ROLE_EXIT;
+    if (inside(&t->kbd_btn, x, y)) {
+        toggle_keyboard(t);
+        return;
+    }
+    for (i = 0; t->kbd_open && i < SP_TOUCH_KEYS; i++) {
+        if (inside(&t->keys[i].r, x, y)) {
+            role = SP_ROLE_KEY;
+            button = (int)i;
+        }
+    }
     if (role == SP_ROLE_NONE) {
         if (inside(&t->left, x, y))
             role = SP_ROLE_STICK;
@@ -126,6 +311,8 @@ void sp_touch_down(sp_touch *t, uint64_t id, float x, float y)
     f->button = button;
     f->x0 = f->x = x;
     f->y0 = f->y = y;
+    if (role == SP_ROLE_KEY)
+        press_key(t, id, (unsigned)button);
 }
 
 void sp_touch_move(sp_touch *t, uint64_t id, float x, float y)
@@ -157,7 +344,7 @@ int sp_touch_up(sp_touch *t, uint64_t id)
     int quit = 0;
     if (f != NULL) {
         quit = f->role == SP_ROLE_EXIT && inside(&t->exit_btn, f->x, f->y);
-        memset(f, 0, sizeof *f);
+        drop_finger(t, f);
     }
     return quit;
 }
@@ -166,7 +353,7 @@ void sp_touch_cancel(sp_touch *t, uint64_t id)
 {
     sp_touch_finger *f = find(t, id);
     if (f != NULL)
-        memset(f, 0, sizeof *f);
+        drop_finger(t, f);
 }
 
 int sp_touch_exit_down(const sp_touch *t)

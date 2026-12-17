@@ -141,7 +141,7 @@ static int copy_file(const char *from, const char *to)
 }
 
 /* Writes the compiler response file and runs the NDK clang. */
-static int ndk_compile(const char *gen_c, const char *rsp, const char *out, int headless)
+static int ndk_compile(const char *gen_c, const char *rsp, const char *out, int headless, int touch_keyboard)
 {
     FILE *f = fopen(rsp, "w");
     char line[3 * CAP];
@@ -167,6 +167,8 @@ static int ndk_compile(const char *gen_c, const char *rsp, const char *out, int 
     if (headless) {
         fputs("-DSP_HEADLESS\n-fPIE\n-pie\n", f);
     } else {
+        if (touch_keyboard)
+            fputs("-DSP_TOUCH_KEYBOARD=1\n", f);
         rsp_arg(f, "-I" SP_SDL3_INC);
         for (i = 0; platform_src[i]; i++) {
             snprintf(line, sizeof line, "%s%s", SP_SRC_DIR, platform_src[i]);
@@ -244,7 +246,7 @@ static int write_manifest(const char *path, const char *image_sha, const char *l
 }
 
 int sp_android_build(const char *gen_c, const char *work, const char *out_apk, const char *image_sha,
-                     const char *label)
+                     const char *label, int touch_keyboard)
 {
     char dir[CAP], apkdir[CAP + 16], libdir[CAP + 64], path[CAP + 64], rsp[CAP + 64], line[4 * CAP];
     char base[CAP + 64], aligned[CAP + 64];
@@ -264,11 +266,11 @@ int sp_android_build(const char *gen_c, const char *work, const char *out_apk, c
 
     snprintf(rsp, sizeof rsp, "%s/verify.rsp", dir);
     snprintf(path, sizeof path, "%s/verify", dir);
-    if (ndk_compile(gen_c, rsp, path, 1))
+    if (ndk_compile(gen_c, rsp, path, 1, 0))
         return -1;
     snprintf(rsp, sizeof rsp, "%s/libmain.rsp", dir);
     snprintf(path, sizeof path, "%s/libmain.so", libdir);
-    if (ndk_compile(gen_c, rsp, path, 0))
+    if (ndk_compile(gen_c, rsp, path, 0, touch_keyboard))
         return -1;
 
     snprintf(path, sizeof path, "%s/AndroidManifest.xml", dir);
@@ -404,13 +406,14 @@ int sp_android_device_verify(const char *image_sha, const char *rec_path, const 
 #else /* no Android SDK in this build */
 
 int sp_android_build(const char *gen_c, const char *work, const char *out_apk, const char *image_sha,
-                     const char *label)
+                     const char *label, int touch_keyboard)
 {
     (void)gen_c;
     (void)work;
     (void)out_apk;
     (void)image_sha;
     (void)label;
+    (void)touch_keyboard;
     return -1;
 }
 

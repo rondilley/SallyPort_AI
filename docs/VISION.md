@@ -2,7 +2,7 @@
 
 **Status:** Draft v0.1
 **Author:** Ron Dilley
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-15
 **Companion documents:** [`REQUIREMENTS.md`](REQUIREMENTS.md), [`SUCCESS_CRITERIA.md`](SUCCESS_CRITERIA.md), [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 This document is the strategic north star. It tells why SallyPort is necessary, who has an interest in it, which bets it makes, and what it does not do. Use it to argue about direction. Use REQUIREMENTS and ARCHITECTURE to argue about how to make it.
@@ -13,7 +13,7 @@ At first, the project had the name Recart. The owner changed the name to SallyPo
 
 ## 1. The vision in one paragraph
 
-By the end of 2027, one command changes an Atari 8-bit game image from the owner into one self-contained native executable for that game. The game's 6502 code becomes native x86-64 code. The executable runs on Windows 11 x86-64 or Linux x86-64.
+By the end of 2027, one command changes an Atari 8-bit game image from the owner into one self-contained native executable for that game. The game's 6502 code becomes native x86-64 code. The executable runs on Windows 11 x86-64 or Linux x86-64. A second target is an Android app for arm64-v8a with touch controls (decision 22).
 
 The executable opens a resizable window and accepts a keyboard and a game controller. It plays the game with the same logic and timing as the original machine.
 
@@ -124,6 +124,7 @@ Plain statement of the first release: before the Beauty window, a SallyPort outp
 - v0.1 Truth: the hardware library and the interpreter (together, the development emulator), headless, for the 800 48K NTSC model, with the `libatari800` oracle harness. The 5 standard cartridges in the corpus must agree with the oracle (TC-03 on the development emulator).
 - v0.2 First native port: the translator for standard 8K and 16K cartridges (capture and translation). The output executable has the hardware library and no interpreter. It has an SDL3 window, input, audio stage 1 (band-limited output) and the stage 1 renderer, on Windows and Linux. The gate: co-simulation with 0 differences, oracle frame match of the translated executable on the 5 cartridges, and a link check that shows no interpreter in outputs.
 - v0.3 XEX: the XEX loader trap, the capture database across runs, `sallyport play`, the missed-code stop with a snapshot, `--resume-capture`, batch mode and the XL 64K model.
+- A1 Android (after v0.3, decision 22): an APK for each game, with touch controls. The guide is [`ANDROID.md`](ANDROID.md).
 
 ### 5.2 Breadth (target 2027 Q2 to Q3): milestones v0.4 to v1.0
 

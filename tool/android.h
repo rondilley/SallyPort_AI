@@ -19,9 +19,10 @@ int sp_android_check(char *why, size_t cap);
 
 /* Builds <work>/android/verify and out_apk from gen_c. label is the app
  * name: letters, digits, '-' and '_' only (from the output file name, never
- * from the image). Returns 0 or -1. */
+ * from the image). touch_keyboard: 1 gives the game the Atari keyboard on the
+ * screen (FR-58). Returns 0 or -1. */
 int sp_android_build(const char *gen_c, const char *work, const char *out_apk, const char *image_sha,
-                     const char *label);
+                     const char *label, int touch_keyboard);
 
 /* Copies <work>/android/verify to the device with adb (TC-33). Returns 0 or
  * -1 with the cause in why. */

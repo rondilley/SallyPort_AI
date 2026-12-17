@@ -2,7 +2,7 @@
  * test_touch.c - the touch controls on the screen (platform/sp_touch.c,
  * FR-56): the layout on a tablet and a phone, the 8 stick directions, the
  * dead zone, the center that follows a far drag, fire, the console keys,
- * several fingers, fingers on the picture, and the exit button.
+ * several fingers, fingers on the picture, the exit button and the keyboard.
  */
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +27,11 @@ static void state(const sp_touch *t, uint8_t *stick, uint8_t *trig, uint8_t *con
     sp_touch_state(t, stick, trig, consol, reset);
 }
 
+static int overlap(const sp_rect *a, const sp_rect *b)
+{
+    return a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h;
+}
+
 static void test_layout(void)
 {
     static const float sizes[][2] = {{2112, 1320}, {2400, 1080}, {1280, 720}};
@@ -35,7 +40,7 @@ static void test_layout(void)
         sp_touch t;
         float w = sizes[i][0], h = sizes[i][1];
         unsigned b;
-        sp_touch_layout(&t, w, h, PIC_ASPECT);
+        sp_touch_layout(&t, w, h, PIC_ASPECT, 0);
         /* The picture keeps its aspect and the panels are on the left and right. */
         CHECK(t.picture.w > 0 && t.picture.h > 0 && t.picture.h <= h);
         CHECK(t.picture.w / t.picture.h > PIC_ASPECT - 0.01f && t.picture.w / t.picture.h < PIC_ASPECT + 0.01f);
@@ -63,7 +68,7 @@ static void test_stick(void)
     sp_touch t;
     uint8_t s, tr, c, r;
     unsigned i;
-    sp_touch_layout(&t, 2112, 1320, PIC_ASPECT);
+    sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 0);
     for (i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
         float x = t.stick_cx, y = t.stick_cy;
         sp_touch_down(&t, 7, x, y);
@@ -103,7 +108,7 @@ static void test_fire_buttons(void)
     sp_touch t;
     uint8_t s, tr, c, r;
     unsigned b;
-    sp_touch_layout(&t, 2400, 1080, PIC_ASPECT);
+    sp_touch_layout(&t, 2400, 1080, PIC_ASPECT, 0);
     /* Fire anywhere in the right panel under the keys, with the stick at the same time. */
     sp_touch_down(&t, 10, t.fire_cx, t.fire_cy);
     sp_touch_down(&t, 11, t.stick_cx, t.stick_cy);
@@ -145,7 +150,7 @@ static void test_fire_buttons(void)
     state(&t, &s, &tr, &c, &r);
     CHECK(tr == 0);
     /* A zero-size output gives no controls. */
-    sp_touch_layout(&t, 0, 0, PIC_ASPECT);
+    sp_touch_layout(&t, 0, 0, PIC_ASPECT, 0);
     sp_touch_down(&t, 1, 5, 5);
     state(&t, &s, &tr, &c, &r);
     CHECK(s == 0 && tr == 0 && c == 0 && r == 0);
@@ -160,15 +165,15 @@ static void test_exit(void)
         uint8_t s, tr, c, r;
         float cx, cy;
         unsigned b;
-        sp_touch_layout(&t, sizes[i][0], sizes[i][1], PIC_ASPECT);
+        sp_touch_layout(&t, sizes[i][0], sizes[i][1], PIC_ASPECT, 0);
         cx = t.exit_btn.x + t.exit_btn.w / 2;
         cy = t.exit_btn.y + t.exit_btn.h / 2;
-        /* Small, in the picture, and not on a game control. */
+        /* Small, at the right of the picture, on the screen, and not on a game control. */
         CHECK(t.exit_btn.w > 0 && t.exit_btn.h <= sizes[i][1] * 0.08f);
-        CHECK(t.exit_btn.x >= t.picture.x && t.exit_btn.x + t.exit_btn.w <= t.picture.x + t.picture.w);
-        CHECK(t.exit_btn.y >= t.picture.y && t.exit_btn.y + t.exit_btn.h <= t.picture.y + t.picture.h);
+        CHECK(t.exit_btn.x >= t.picture.x + t.picture.w && t.exit_btn.x + t.exit_btn.w <= sizes[i][0]);
+        CHECK(t.exit_btn.y >= 0 && t.exit_btn.y + t.exit_btn.h <= sizes[i][1]);
         for (b = 0; b < SP_TB_COUNT; b++)
-            CHECK(t.buttons[b].x + t.buttons[b].w <= t.exit_btn.x || t.buttons[b].x >= t.exit_btn.x + t.exit_btn.w);
+            CHECK(!overlap(&t.buttons[b], &t.exit_btn));
         /* A tap exits, and gives no game input. */
         sp_touch_down(&t, 1, cx, cy);
         state(&t, &s, &tr, &c, &r);
@@ -201,12 +206,171 @@ static void test_exit(void)
     }
 }
 
+static unsigned find_key(const sp_touch *t, const char *label)
+{
+    unsigned i;
+    for (i = 0; i < SP_TOUCH_KEYS; i++)
+        if (strcmp(t->keys[i].label, label) == 0)
+            return i;
+    CHECK(!"key label");
+    return 0;
+}
+
+static void key_down(sp_touch *t, uint64_t id, const char *label)
+{
+    const sp_rect *r = &t->keys[find_key(t, label)].r;
+    sp_touch_down(t, id, r->x + r->w / 2, r->y + r->h / 2);
+}
+
+/* Runs n frames. Returns the count of frames with this key code and modifiers. */
+static unsigned frames_with(sp_touch *t, unsigned n, int code, uint8_t mods)
+{
+    unsigned i, hits = 0;
+    for (i = 0; i < n; i++) {
+        int c;
+        uint8_t m;
+        sp_touch_key_frame(t, &c, &m);
+        hits += c == code && m == mods;
+    }
+    return hits;
+}
+
+static void open_kbd(sp_touch *t)
+{
+    sp_touch_down(t, 900, t->kbd_btn.x + t->kbd_btn.w / 2, t->kbd_btn.y + t->kbd_btn.h / 2);
+    sp_touch_up(t, 900);
+}
+
+static void test_keyboard(void)
+{
+    static const float sizes[][2] = {{2112, 1320}, {2400, 1080}, {1280, 720}};
+    uint8_t s, tr, c, r;
+    sp_touch t;
+    unsigned i, j, b;
+    for (i = 0; i < 3; i++) {
+        sp_rect pic, left;
+        uint64_t codes = 0;
+        float w = sizes[i][0], h = sizes[i][1];
+        sp_touch_layout(&t, w, h, PIC_ASPECT, 0);
+        CHECK(t.kbd_btn.w == 0.0f);
+        open_kbd(&t);
+        CHECK(!t.kbd_open); /* a game with no keyboard */
+        sp_touch_layout(&t, w, h, PIC_ASPECT, 1);
+        pic = t.picture;
+        left = t.left;
+        CHECK(!t.kbd_open && t.kbd_btn.w > 0 && !overlap(&t.kbd_btn, &t.picture));
+        for (b = 0; b < SP_TB_COUNT; b++)
+            CHECK(!overlap(&t.kbd_btn, &t.buttons[b]));
+        /* The stick finger stays when the keyboard opens. */
+        sp_touch_down(&t, 1, t.stick_cx, t.stick_cy);
+        sp_touch_move(&t, 1, t.stick_cx + t.stick_r, t.stick_cy);
+        open_kbd(&t);
+        CHECK(t.kbd_open && t.left.w == left.w);
+        state(&t, &s, &tr, &c, &r);
+        CHECK(s == 8 && tr == 0 && c == 0 && r == 0);
+        sp_touch_up(&t, 1);
+        /* The picture keeps its aspect, gets smaller, and no key covers it or a control. */
+        CHECK(t.picture.h < pic.h && t.picture.y >= 0 && !overlap(&t.picture, &t.kbd));
+        CHECK(t.picture.w / t.picture.h > PIC_ASPECT - 0.01f && t.picture.w / t.picture.h < PIC_ASPECT + 0.01f);
+        for (j = 0; j < SP_TOUCH_KEYS; j++) {
+            const sp_rect *k = &t.keys[j].r;
+            CHECK(k->w > 0 && k->h > 0);
+            CHECK(k->x >= t.left.w - 0.5f && k->x + k->w <= t.right.x + 0.5f && k->y + k->h <= h + 0.5f);
+            for (b = 0; b < j; b++) {
+                sp_rect a = *k;
+                a.x += 1;
+                a.y += 1;
+                a.w -= 2;
+                a.h -= 2;
+                CHECK(!overlap(&a, &t.keys[b].r));
+            }
+            if (t.keys[j].mod == 0)
+                codes |= (uint64_t)1 << t.keys[j].code;
+        }
+        /* 54 keys, with Return two times: 53 different codes. */
+        for (b = 0, j = 0; j < 64; j++)
+            b += (unsigned)((codes >> j) & 1u);
+        CHECK(b == 53);
+        open_kbd(&t);
+        CHECK(!t.kbd_open && t.picture.h == pic.h && t.picture.x == pic.x);
+    }
+
+    sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 1);
+    open_kbd(&t);
+    /* A short tap with no frame between down and up gives SP_TK_HOLD frames. */
+    key_down(&t, 1, "F");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, 20, 0x38, 0) == SP_TK_HOLD);
+    /* A held key stays down and gives no joystick, fire or console input. */
+    key_down(&t, 1, "G");
+    state(&t, &s, &tr, &c, &r);
+    CHECK(s == 0 && tr == 0 && c == 0 && r == 0);
+    CHECK(sp_touch_key_lit(&t, find_key(&t, "G")));
+    CHECK(frames_with(&t, 30, 0x3D, 0) == 30);
+    /* A second key before the first comes up: the first goes up, then the second goes down. */
+    key_down(&t, 2, "1");
+    CHECK(frames_with(&t, SP_TK_GAP, -1, 0) == SP_TK_GAP);
+    CHECK(frames_with(&t, 10, 0x1F, 0) == 10);
+    sp_touch_up(&t, 1);
+    sp_touch_up(&t, 2);
+    CHECK(frames_with(&t, 5, -1, 0) == 5);
+    /* Two fast taps of one key give two presses. */
+    key_down(&t, 1, "A");
+    sp_touch_up(&t, 1);
+    key_down(&t, 1, "A");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, SP_TK_HOLD, 0x3F, 0) == SP_TK_HOLD);
+    CHECK(frames_with(&t, SP_TK_GAP, -1, 0) == SP_TK_GAP);
+    CHECK(frames_with(&t, 20, 0x3F, 0) == SP_TK_HOLD);
+    /* A tap of Shift is for the next key only. */
+    key_down(&t, 1, "SHIFT");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, 3, -1, SP_TK_SHIFT) == 3);
+    key_down(&t, 1, "B");
+    sp_touch_up(&t, 1);
+    key_down(&t, 1, "C");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, SP_TK_HOLD, 0x15, SP_TK_SHIFT) == SP_TK_HOLD);
+    CHECK(frames_with(&t, 20, 0x12, 0) == SP_TK_HOLD);
+    /* A second tap of Shift sets it off. */
+    key_down(&t, 1, "SHIFT");
+    sp_touch_up(&t, 1);
+    key_down(&t, 1, "SHIFT");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, 3, -1, 0) == 3);
+    /* A held Control is for each key until it comes up. */
+    key_down(&t, 1, "CTRL");
+    key_down(&t, 2, "D");
+    sp_touch_up(&t, 2);
+    key_down(&t, 2, "E");
+    sp_touch_up(&t, 2);
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, SP_TK_HOLD, 0x3A, SP_TK_CTRL) == SP_TK_HOLD);
+    CHECK(frames_with(&t, 20, 0x2A, SP_TK_CTRL) == SP_TK_HOLD);
+    CHECK(frames_with(&t, 3, -1, 0) == 3);
+    /* Break is a modifier bit with no key code. */
+    key_down(&t, 1, "BRK");
+    sp_touch_up(&t, 1);
+    CHECK(frames_with(&t, 20, -1, SP_TK_BREAK) == SP_TK_HOLD);
+    /* More taps than the queue holds do no damage, and a close releases a held key. */
+    for (i = 0; i < SP_TOUCH_KEYQ + 5; i++) {
+        key_down(&t, 1, "Q");
+        sp_touch_up(&t, 1);
+    }
+    CHECK(frames_with(&t, 400, 0x2F, 0) == SP_TOUCH_KEYQ * SP_TK_HOLD);
+    key_down(&t, 1, "W");
+    CHECK(frames_with(&t, 10, 0x2E, 0) == 10);
+    open_kbd(&t);
+    CHECK(!t.kbd_open && frames_with(&t, 10, -1, 0) == 10);
+}
+
 int main(void)
 {
     test_layout();
     test_stick();
     test_fire_buttons();
     test_exit();
+    test_keyboard();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

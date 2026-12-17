@@ -4,7 +4,7 @@
 
 **Date:** 2026-12-05
 
-**Status:** v0.2 design: native port, no embedded emulator. The hardware library, the interpreter and the oracle harness of v0.1 are available. The translator and the runtime are not available at this time.
+**Status:** Native port, no embedded emulator. The hardware library, the translator, the runtime and the port tool operate on Windows and Linux. The Android target (A1) operates from 2026-12-13. Milestone v0.4 is in progress. Section 18 shows the subsequent milestones.
 
 **Companion documents:** [`VISION.md`](VISION.md), [`REQUIREMENTS.md`](REQUIREMENTS.md), [`SUCCESS_CRITERIA.md`](SUCCESS_CRITERIA.md)
 
@@ -347,6 +347,14 @@ The two hash lists must agree. If they do not agree, the port stops with an erro
 - **Why the ROM scan.** The owner found the problem with Defender: a jump table got to ROM code at $B485, which the capture and the static flow did not find. The cost of the ROM scan is a larger generated C file (Defender: 26704 instructions, not 7633) and a longer compile.
 - **The RAM scan (XEX ports only).** The tool also translates an instruction at each RAM address of the pages that have captured code or XEX data. The opcode comes from the RAM at the end of the attract run, where the game code is after a move (not pages 0 and 1). The guard for RAM code stops each translation that has a different opcode at run time. Thus an incorrect guess causes a missed-code stop, not an incorrect result. The option `--no-rom-scan` stops the two scans.
 - **The capture data (DR-03)** goes into `<out>.work/capture.txt`: blocks with start, length, code bytes, hash, execution count and first frame, then the writes to code bytes and the indirect targets. The capture database (FR-48) comes at v0.3.
+- **Key capture (FR-59, `tool/keys.c`).** One capture run presses each Atari key. The tool examines the bus cycles of each instruction that is not in the OS ROM. The game reads the keyboard if such an instruction reads one of these:
+  - KBCODE
+  - SKSTAT, while a key is down
+  - CH or BRKKEY, after the OS put a key or Break there
+
+  This also finds a read through a pointer (Miner 2049er). A list of the instructions with a keyboard address does not show such a read.
+
+  If the game reads the keyboard, the tool loads saved machine states. From each state it runs 90 frames for each key press. It stops when two rounds one after the other find no new instruction, or when it used all states. TC-04 does not do these short runs. It does three full recordings with key presses, and the capture does not use the third one.
 - **Co-simulation.** The port runs the attract mode, a scripted run, each user recording and 4 seeded random runs. It also runs one more seeded run that the capture does not use. If a hash is different, the tool writes the executable and the report, and it gives exit code 3.
 
 **How it can be incorrect.**
@@ -538,6 +546,12 @@ The AltirraOS and Altirra BASIC notices are in the same about text.
 - **Keys (FR-51, FR-67).** F2 or Enter is START, F3 SELECT, F4 OPTION, F5 the Reset key, and F9 a cold restart. The 400/800 Reset key gives the Reset NMI in the core (ANTIC /RNMI, HRM 2.4 and 4.8). Host letters, digits and punctuation go to the Atari key codes of HRM 5.8 Table 11. Each Atari frame gets a maximum of one key event from the queue. P pauses, F11 or Alt+Enter selects full screen, F1 shows the help and the notices.
 - **Focus (FR-55).** The option `--run-in-background` stops the pause when the window is not active.
 
+**Touch controls (FR-56, FR-58, 2026-12-14).** `platform/sp_touch.c` has the layout and the finger logic, with no SDL calls. Thus the unit test `touch` can examine it on the host. `platform/sp_sdl.c` draws the controls and sends their result through the shared input path (AR-05).
+
+- The joystick is in the left panel and fire is in the right panel. The console keys are at the top of the panels. The exit button is at the top right corner of the screen, not on the picture.
+- For a game that reads the keyboard, or with the port option `--touch-keyboard`, the port sets the macro `SP_TOUCH_KEYBOARD`. The game then has a KEYS button, which opens an Atari keyboard with 58 keys. The picture becomes smaller, so the keys do not cover it.
+- Each key from a touch is down for a minimum of 4 frames and up for 2 frames. A queue holds 16 keys. Thus a short tap gets to a game that does not read the keyboard on each frame.
+
 **How it can be incorrect.** The SDL render API possibly does not give exact integer scaling with aspect correction on all drivers. **Mitigation:** render to an intermediate texture at an integer scale. Then do one last aspect-correct scale with linear filtering. Do a test on the two OSes at v0.2.
 
 ---
@@ -577,6 +591,16 @@ A setup command does a check of them. No step downloads files.
 Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link line holds the generated C, `runtime/sp_runtime.c`, `platform/sp_sdl.c`, `platform/sp_audio.c`, `libsally.a` and a static `libSDL3.a`. The tool compiles the runtime from source on each port, not from a prebuilt library. SDL3 3.4.22 builds one time with the native CMake, Ninja and `cmake/zig-toolchain.cmake` (zig cc and zig c++, precompiled headers off) into `build/sdl3-zig-windows`.
 
 `tools/check_link_lines.py` reads each port response file in the build folder, and each file given with `--port-rsp` (TC-14). The tool also refuses to write a link line with the interpreter. A Linux output and a cross build (FR-04) are not available at v0.2 on Windows.
+
+**Subsequent changes (v0.4).** The tool also builds on a Linux host. From v0.4 it makes a Windows or a Linux output on each of the two hosts (FR-04).
+
+**The Android target (A1, decision 22, 2026-12-13).** `tool/android.c` makes the APK. `docs/ANDROID.md` has the procedure for the user.
+
+- The tool compiles the same generated C two times. zig cc makes a host executable for the co-simulation (TC-04). The NDK clang makes the ARM64 code, because SDL3 and the app must link the Android system libraries.
+- `libmain.so` holds the translated code, libsally, the runtime, the platform layer and a static SDL3. The interpreter is not on this link line (AR-07). `--no-undefined` stops the link if a symbol is missing.
+- A second ARM64 program has no window. With `--device`, the tool sends it to the device with adb and compares its hashes with the development emulator (TC-33). This does not show that the app itself starts.
+- The tool calls aapt2, zipalign and apksigner directly. It does not use Gradle. `tools/build_android_deps.py` builds SDL3, the Java classes and the local signing key one time.
+- The package name comes from the image SHA-256, and the app name comes from the output file name. No string from the image goes into the manifest (invariant 6).
 
 **How it can be incorrect.**
 
@@ -696,7 +720,7 @@ sallyport/
   capture/         capture runs, capture database, resume capture
   translate/       block finder, operand-dynamic analysis, variants, C generator
   runtime/         dispatcher, guards, missed-code stop and snapshot, verify mode, executable main
-  platform/        SDL3 video, audio, input, overlay
+  platform/        SDL3 video, audio, input, overlay, touch controls; android/ has the Java activity
   render/          stage 1 (palette, scaling, shader); stage 2 and 3 later
   audio/           audio stages 1 to 3 (band-limited output, stereo, voices); reads the audio log and the register log only
   tool/            sallyport CLI: detect, probe, port, play, batch, report, toolchain driver
@@ -789,6 +813,7 @@ sequenceDiagram
 | v0.1 Truth | Sections 2 to 5, 12. Hardware library and interpreter (the development emulator), headless. 800 48K NTSC. AltirraOS 800. The 5 standard cartridges match the oracle (TC-03 on the development emulator). Entry gate E1 to E5 | All other items |
 | v0.2 First native port | Section 6 for standard 8K/16K cartridges (capture and translation), sections 10 and 11, port command, register log, audio stage 1, the two OS targets. Output executable with the hardware library and no interpreter. Gate: TC-04 with 0 differences, TC-03 on the translated executable for the 5 cartridges, TC-14 link-line check | Other formats |
 | v0.3 XEX | XEX loader (section 7). Capture database (FR-48). `sallyport play` (FR-45). Missed-code stop and `--resume-capture` (FR-47). Section 13 batch. XL 64K | Self-modifying code, disks |
+| A1 Android | APK for arm64-v8a, touch controls, pause in the background, the check on the device (sections 10 and 11) | Other device types |
 | v0.4 Self-modifying code | Operand-dynamic translation, variants, page-version guards (FR-43, FR-49). Corpus statistics of run-time code (TC-13) | Disks |
 | v0.5 | XEGS, SIOV trap, k-file ATR boot, 130XE, PAL | Serial bus mode |
 | v0.6 | Bootable ATR, serial bus mode | Tapes, BASIC |

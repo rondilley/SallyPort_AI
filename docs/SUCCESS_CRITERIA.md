@@ -122,7 +122,7 @@ Each requirement group maps to the criteria that prove it. A requirement with no
 | FR-02, FR-10 to FR-18 (formats) | TC-03, TC-05, TC-20, BC-03 |
 | FR-04 (cross-target build) | BC-05, TC-01 (Windows and Linux hashes agree) |
 | FR-05 (batch) | TC-05, TC-08, BC-03 |
-| FR-07, FR-56, FR-57, NFR-09 (Android, decision 22) | TC-33, TC-34 |
+| FR-07, FR-56, FR-57, FR-58, NFR-09 (Android, decision 22) | TC-33, TC-34 |
 | FR-20 (CPU) | TC-02 |
 | FR-21 to FR-25c (chips, memory models) | TC-03, TC-06 |
 | FR-26 (determinism) | TC-01 |

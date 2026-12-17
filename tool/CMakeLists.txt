@@ -25,7 +25,7 @@ set(SALLY_SDL3_OTHER_DIR "${_sally_sdl3_other}" CACHE STRING "SDL3 static build 
 set(SALLY_SDL3_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/SDL3-3.4.22" CACHE PATH "SDL3 source folder")
 
 # The tool also has the shared platform layer, for `sallyport play` (FR-45).
-add_executable(sallyport sallyport.c batch.c sp_sha256.c capdb.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
+add_executable(sallyport sallyport.c batch.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
   ${PROJECT_SOURCE_DIR}/runtime/sp_input.c ${PROJECT_SOURCE_DIR}/platform/sp_sdl.c
   ${PROJECT_SOURCE_DIR}/platform/sp_audio.c ${PROJECT_SOURCE_DIR}/platform/sp_touch.c)
 target_include_directories(sallyport PRIVATE ${PROJECT_SOURCE_DIR}/runtime ${PROJECT_SOURCE_DIR}/platform
@@ -87,6 +87,13 @@ add_executable(test_capdb ${PROJECT_SOURCE_DIR}/tests/test_capdb.c capdb.c)
 target_include_directories(test_capdb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_capdb PRIVATE ${SALLY_WARNINGS})
 add_test(NAME capdb COMMAND test_capdb ${CMAKE_CURRENT_BINARY_DIR})
+
+# FR-59: keyboard use and the key presses of the capture.
+add_executable(test_keys ${PROJECT_SOURCE_DIR}/tests/test_keys.c keys.c ${PROJECT_SOURCE_DIR}/runtime/sp_input.c)
+target_include_directories(test_keys PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/runtime)
+target_link_libraries(test_keys PRIVATE sally sally_media)
+target_compile_options(test_keys PRIVATE ${SALLY_WARNINGS})
+add_test(NAME keys COMMAND test_keys ${CMAKE_CURRENT_BINARY_DIR})
 
 # v0.3 P8: the batch mode with synthetic images (no port, no corpus file).
 if(Python3_Interpreter_FOUND)

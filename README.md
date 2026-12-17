@@ -1,8 +1,8 @@
 # SallyPort
 
-SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64 or Linux x86-64.
+SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64 or Linux x86-64. It also builds an Android app (APK) for arm64-v8a, with touch controls (`docs/ANDROID.md`).
 
-The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code. The Atari chips run in a cycle-exact hardware library. The executable has no CPU interpreter and no ROM file.
+The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code, or ARM64 code on Android. The Atari chips run in a cycle-exact hardware library. The executable has no CPU interpreter and no ROM file.
 
 The first name of the project was Recart. The owner changed the name to SallyPort on 2026-12-05 and moved the project to the folder `SallyPort_AI` on 2026-12-06.
 
@@ -29,7 +29,7 @@ The port tool runs the game in a development emulator (the hardware library plus
 
 Each executable contains these parts:
 
-- The native translation (C compiled to x86-64) of all 6502 code that the port tool captured. There is no 6502 interpreter in the executable.
+- The native translation (C compiled to x86-64, or to ARM64 for Android) of all 6502 code that the port tool captured. There is no 6502 interpreter in the executable.
 - A cycle-exact hardware library in C (`libsally`): the bus, the cycle counter, the memory map, ANTIC, GTIA, POKEY and PIA. The translated code increases the cycle counter through this library on each bus access, so the timing is the same as on the original machine.
 - The unchanged game image, as data. The game can read its own bytes.
 - AltirraOS and Altirra BASIC, which are free replacements for the Atari OS and BASIC ROMs. The tool translates their code with the same procedure, and their images are also data.
@@ -49,10 +49,11 @@ The picture and the sound get better in stages. With enhancement off, the pictur
 
 | Item | Value |
 |------|-------|
-| Host and target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later) |
+| Host OS | Windows 11 x86-64, Linux x86-64 |
+| Target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later), Android 8.0 or a newer version (arm64-v8a) |
 | Emulated machines | Atari 800 (48K), XL (64K), 130XE (128K), NTSC and PAL |
 | Window, input, audio | SDL3 |
-| Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. |
+| Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. An APK also uses the clang of the Android NDK. |
 | Test oracles | libatari800 and Altirra (test harness only, never linked into outputs) |
 
 ## Quick start (development)
@@ -118,9 +119,13 @@ python -I tools/altirra_compare.py --build build/zig-windows-release --roms <ROM
 
 The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
 
-## Port a game (v0.2)
+## Port a game
 
-v0.2 ports standard 8K and 16K cartridges, and XEX files that load into RAM ($0000-$BFFF). The tool makes executables for its own host only. On a Windows host, do these steps one time:
+The tool ports standard 8K and 16K cartridges, and XEX files that load into RAM. It also ports games with self-modifying code. The default target is the OS of the host. `--target windows`, `--target linux` and `--target android` select a different target.
+
+### Port a game on Windows
+
+On a Windows host, do these steps one time:
 
 1. Build the project with the `zig-windows-release` preset (refer to "Quick start").
 2. Open a Visual Studio developer shell. Build SDL3 3.4.22 as a static library with the CMake and Ninja of Visual Studio:
@@ -158,6 +163,32 @@ To look for missed code, `python3 -I tools/missed_code_check.py [game ...]` runs
 
 To start a game in `build/ports-linux/` with a specified video driver, use `sh tools/play_wayland.sh <game>` or `sh tools/play_x11.sh <game>` (for example `sh tools/play_wayland.sh joust`). Other arguments go to the game. With no game name, the script lists the games.
 
+### Port a game to Android
+
+`docs/ANDROID.md` is the full guide. It tells you how to prepare the computer and the device, port a game, install it and correct problems. This is the short procedure on a Linux host.
+
+One time, prepare the computer. Do not start the script as root:
+
+```
+tools/install_android_linux.sh
+export ANDROID_HOME="$HOME/Android/Sdk"
+export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-amd64"
+python3 tools/build_android_deps.py
+cmake --preset zig-linux-release -DSALLY_ANDROID_SDK="$ANDROID_HOME"
+cmake --build --preset zig-linux-release
+```
+
+Then set USB debugging to on, connect the device, port the game and install it:
+
+```
+build/zig-linux-release/tool/sallyport port "<image>" --target android --device --rec <input recording> --out <folder>/game.apk
+"$ANDROID_HOME/platform-tools/adb" install -r <folder>/game.apk
+```
+
+`--device` does the checks on the device also. The tool finds out if the game reads the keyboard. If it does, the app gets an Atari keyboard on the screen. Windows and Linux ports use the keyboard of the computer.
+
+### What the port command does
+
 The tool does these steps:
 
 1. It runs the game in the development emulator: attract mode, a scripted run, each input recording and 4 runs with seeded random input. Each run is 18000 frames (5 minutes of game time).
@@ -166,7 +197,7 @@ The tool does these steps:
 4. It runs the executable in its headless `--verify` mode for each run and for one more seeded run. It compares the hashes with the development emulator (TC-04).
 5. It writes the report `game.exe.report.txt` and `game.exe.report.json`. The work files (generated C, link response file, recordings, capture data) go into `game.exe.work/`.
 
-A port takes approximately 4 to 12 minutes. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--random-runs K`, `--seed S`, `--no-rom-scan` and `--no-verify`.
+A port takes approximately 4 to 12 minutes. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--machine 800|xl` (the machine model), `--resume-capture <report>` (continue after a missed-code stop), `--random-runs K`, `--seed S`, `--no-keys` (no key presses in the capture), `--no-rom-scan` and `--no-verify`.
 
 ### Games that need the Atari OS
 
@@ -204,11 +235,14 @@ Each executable contains translated game code. It is only for the owner of the g
 
 ## Status
 
-- Version: none. Milestone v0.1. Slices S2 to S9 operate on Linux and on Windows.
+- Version: none. Milestones v0.1, v0.2, v0.3 and A1 (Android) are closed. Milestone v0.4 (self-modifying code) is in progress.
 - All items of the v0.1 gate pass (owner decision 18). TC-01 passes on Windows and on Linux with the current input records.
 - TC-03 passes with the flag "oracle disagreement: atari800" (owner decision, 2026-12-06). The 5 reference cartridges have frames that differ from atari800. Altirra 4.40 agrees with the core on all 18000 frames of each cartridge.
 - Slice S1 does not wait for a CI run (owner decision 17).
-- v0.2 is in progress. The port tool makes Windows and Linux executables for the 5 reference cartridges and for 4 XEX games (Joust, Ms. Pac-Man, Star Raiders, Missile Command). Co-simulation (TC-04) passes for each, and the Linux hashes are the same as the Windows hashes. All items of the v0.2 gate pass (owner decisions 16 and 17).
+- v0.2: the port tool makes Windows and Linux executables for the 5 reference cartridges and for 4 XEX games (Joust, Ms. Pac-Man, Star Raiders, Missile Command). Co-simulation (TC-04) passes for each, and the Linux hashes are the same as the Windows hashes. All items of the v0.2 gate pass (owner decisions 16 and 17).
+- v0.3: the owner removed the open items and closed the milestone (owner decision 23).
+- A1: the 5 reference cartridges pass TC-04 and TC-33, and the owner played them on the tablet (owner decision 24).
+- v0.4: 19 games have Linux ports that pass TC-04, with the same hashes as on Windows. 16 games have Android ports that pass TC-04 and TC-33. The owner play test of the 11 Android ports from XEX files is open.
 
 ## Legal
 
@@ -218,6 +252,7 @@ Each executable contains translated game code. It is only for the owner of the g
 
 ## Companion documents
 
+- `docs/ANDROID.md` - how to port a game to Android and install it on a device.
 - `docs/VISION.md` - the purpose of the project, the bets, the milestones.
 - `docs/REQUIREMENTS.md` - requirements with IDs and the milestone map.
 - `docs/SUCCESS_CRITERIA.md` - what counts as done.

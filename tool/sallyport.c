@@ -6,7 +6,7 @@
  *   sallyport port IMAGE [--out FILE] [--target windows|linux|android]
  *                  [--os FILE] [--pal] [--rec FILE]... [--frames N]
  *                  [--random-runs K] [--seed S] [--no-rom-scan] [--no-verify]
- *                  [--device]
+ *                  [--device] [--no-keys] [--[no-]touch-keyboard]
  *
  * 1. Capture (FR-40, FR-46): the development emulator (libsally plus the
  *    interpreter, in this tool only) runs the image: attract mode, a
@@ -14,6 +14,11 @@
  *    The tool records each instruction that the CPU runs (address, opcode,
  *    execution count, first frame), each write to a code byte and each
  *    indirect target (RTS, RTI, JMP (a), interrupts).
+ *    Keys (FR-59, tool/keys.h): one more run presses each Atari key. If the
+ *    game reads the keyboard, the tool then makes more such runs. It also
+ *    saves the state at many points of the runs, and from each point it
+ *    makes one branch for each key, so that a key that stops or pauses the
+ *    game does not hide the code of the other keys.
  * 2. ROM code cannot change, so the tool also follows the static control
  *    flow (branches, JMP and JSR targets) from each captured ROM address,
  *    and (ROM scan, the default) translates an instruction at each other
@@ -82,6 +87,7 @@
 #include "sally.h"
 #include "android.h"
 #include "capdb.h"
+#include "keys.h"
 #include "rec.h"
 #include "report.h"
 #include "sp_input.h"
@@ -96,7 +102,7 @@
 #error "SP_ZIG_EXE must be set by the build"
 #endif
 
-#define MAX_RUNS 24u
+#define MAX_RUNS 32u
 #define PATH_CAP 1024u
 #define FNV_INIT 0xcbf29ce484222325ull
 #define BLOCK_MAX 64u
@@ -376,6 +382,13 @@ static uint8_t indirect[65536];   /* IND_* kinds that reached this address */
 static unsigned long io_steps;    /* CPU steps at an I/O address (not translated) */
 static uint32_t cur_frame;
 static sally_bus_cycle tbuf[64];
+static sp_keyuse keyuse; /* keyboard use of the game (FR-59) */
+
+/* 1 if a step at pc runs OS ROM code (not game code). */
+static int os_code_at(int kind, uint16_t pc)
+{
+    return kind == 1 && (pc >= 0xD800u || xl_bank_page(pc >> 8));
+}
 
 static int peek(const sally_bus *b, uint16_t a, uint8_t *v)
 {
@@ -468,6 +481,7 @@ static void capture_step(sally_cpu *c, sally_bus *b)
     b->trace_len = 0;
     sally_cpu_step(c, b);
     n = b->trace_len < b->trace_cap ? b->trace_len : b->trace_cap;
+    sp_keyuse_step(&keyuse, tbuf, n, pc0, os_code_at(k, pc0));
     for (i = 0; i < n; i++)
         if (tbuf[i].write && run_code[tbuf[i].addr] && b->page_kind[tbuf[i].addr >> 8] == SALLY_PAGE_RAM) {
             code_written[tbuf[i].addr] = 1;
@@ -541,10 +555,56 @@ static char resume_path[PATH_CAP];
 
 static sp_frame_in prev_in;
 
-static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned long frames, uint64_t *all_out,
-                      uint64_t *audio_out)
+/* A saved state of a capture run, for the key branches (FR-59). */
+typedef struct key_point {
+    uint8_t *snap; /* sally_state_size() bytes */
+    sp_xex xex;
+    uint32_t frame;
+} key_point;
+
+#define KEY_POINTS_RUN 12u /* points of each run */
+#define KEY_POINTS_MAX (MAX_RUNS * KEY_POINTS_RUN)
+static key_point key_points[KEY_POINTS_MAX];
+static unsigned nkey_points;
+
+static int save_key_point(uint32_t frame)
+{
+    size_t n = sally_state_size();
+    key_point *kp;
+    if (nkey_points == KEY_POINTS_MAX)
+        return 0;
+    kp = &key_points[nkey_points];
+    if (kp->snap == NULL && (kp->snap = (uint8_t *)malloc(n)) == NULL) {
+        fprintf(stderr, "sallyport: no memory for the key capture\n");
+        return -1;
+    }
+    if (sally_state_save(&m, kp->snap, n) != n) {
+        fprintf(stderr, "sallyport: cannot save a state for the key capture\n");
+        return -1;
+    }
+    kp->xex = sp_xex_state;
+    kp->frame = frame;
+    nkey_points++;
+    return 0;
+}
+
+static int load_key_point(const key_point *kp)
+{
+    const char *err = "";
+    if (sally_state_load(&m, kp->snap, sally_state_size(), &err) != 0) {
+        fprintf(stderr, "sallyport: a state of the key capture does not load: %s\n", err);
+        return -1;
+    }
+    sp_xex_state = kp->xex;
+    return 0;
+}
+
+/* points: the count of states to save for the key branches. */
+static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned points, unsigned long frames,
+                      uint64_t *all_out, uint64_t *audio_out)
 {
     unsigned long f, f_first = 0;
+    unsigned np = 0;
     uint64_t all = FNV_INIT, audio = FNV_INIT;
     unsigned top = ram_top();
     alog.steps = steps;
@@ -576,6 +636,7 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned l
         m.bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
     }
     sp_input_from_machine(&prev_in, &m);
+    sp_keyuse_run(&keyuse);
     for (f = f_first; f < f_first + frames; f++) {
         sally_rec_state st;
         sp_frame_in cur;
@@ -583,8 +644,15 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned l
         size_t k;
         unsigned row;
         cur_frame = (uint32_t)f;
+        /* Point n is at (2n + 1) / (2 points) of the run. */
+        if (np < points && f - f_first == frames * (2u * np + 1u) / (2u * points)) {
+            if (save_key_point((uint32_t)f))
+                return -1;
+            np++;
+        }
         sally_rec_at(r, (uint32_t)f, &st);
         sp_input_from_rec(&st, &cur);
+        sp_keyuse_input(&keyuse, &cur);
         sp_input_apply(&m, &prev_in, &cur);
         sally_machine_run_frame(&m, run_step);
         for (k = 0; k < alog.count; k++) {
@@ -606,6 +674,118 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned l
     *all_out = all;
     *audio_out = audio;
     return 0;
+}
+
+static unsigned long captured_count(void)
+{
+    unsigned long n = 0;
+    unsigned a, i;
+    for (a = 0; a < 65536u; a++)
+        for (i = 0; seen[a] && i < 32u; i++) {
+            uint8_t v = opset[a][i];
+            for (; v; v &= (uint8_t)(v - 1u))
+                n++;
+        }
+    return n;
+}
+
+/* The key branches (FR-59). Round r uses the saved state r of each run. From
+ * each state, the tool makes one branch for each key press. It stops after
+ * KEY_QUIET rounds one after the other that found no new instruction, or when there are
+ * no more states. The branches are for the capture only: TC-04 does not run
+ * them. Then the machine goes back to the state before the branches, because
+ * the next steps read its memory map. */
+#define KEY_QUIET 2u
+static unsigned long key_branches, key_new, key_last_new;
+static unsigned key_rounds;
+
+static int key_branch_capture(unsigned points, uint32_t seed)
+{
+    unsigned r, i, p, nrun = points ? nkey_points / points : 0, quiet = 0;
+    static key_point end;
+    unsigned save_n = nkey_points;
+    if (nrun == 0)
+        return 0;
+    /* The end state goes into a point of its own. */
+    if (end.snap == NULL && (end.snap = (uint8_t *)malloc(sally_state_size())) == NULL) {
+        fprintf(stderr, "sallyport: no memory for the key capture\n");
+        return -1;
+    }
+    m.bus.trace = NULL;
+    if (sally_state_save(&m, end.snap, sally_state_size()) == 0)
+        return -1;
+    end.xex = sp_xex_state;
+    capturing = 1;
+    for (r = 0; r < points && quiet < KEY_QUIET; r++) {
+        /* The middle state first, then the states before and after it. */
+        unsigned col = (r & 1u) ? points / 2u - 1u - r / 2u : points / 2u + r / 2u;
+        unsigned long before = captured_count(), now;
+        for (i = 0; i < nrun; i++) {
+            const key_point *kp = &key_points[i * points + col];
+            for (p = 0; p < SP_KEY_PRESSES; p++) {
+                unsigned f;
+                if (load_key_point(kp))
+                    return -1;
+                m.bus.trace = tbuf;
+                m.bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
+                alog.count = 0;
+                /* No TC-13 data from a branch: its start is not a cold start. */
+                memset(run_code, 0, sizeof run_code);
+                memset(run_checked, 1, sizeof run_checked);
+                sp_keyuse_run(&keyuse);
+                sp_input_from_machine(&prev_in, &m);
+                for (f = 0; f < SP_KEY_BRANCH_FRAMES && !m.cpu.halted; f++) {
+                    sp_frame_in cur;
+                    cur_frame = kp->frame + f;
+                    sp_key_branch_input(p, seed + r * 131u + i, f, &cur);
+                    sp_keyuse_input(&keyuse, &cur);
+                    sp_input_apply(&m, &prev_in, &cur);
+                    sally_machine_run_frame(&m, run_step);
+                    alog.count = 0;
+                }
+                key_branches++;
+            }
+        }
+        now = captured_count();
+        key_last_new = now - before;
+        key_new += key_last_new;
+        key_rounds++;
+        quiet = key_last_new ? 0 : quiet + 1u;
+        printf("key capture round %u: %u states, %u presses each, %lu new instructions\n", r + 1u, nrun,
+               (unsigned)SP_KEY_PRESSES, key_last_new);
+        fflush(stdout);
+    }
+    m.bus.trace = NULL;
+    alog.count = 0;
+    alog.lost = 0;
+    nkey_points = save_n;
+    return load_key_point(&end);
+}
+
+/* Instructions in memory that read the keyboard with an absolute address, in
+ * the memory of the game (not the OS ROM, not the registers). */
+static unsigned scan_hits;
+static uint16_t scan_first;
+
+static void key_scan(void)
+{
+    static uint8_t mem[65536];
+    uint8_t skip[256];
+    unsigned a, n;
+    uint16_t first = 0;
+    for (a = 0; a < 256u; a++) {
+        int kind = m.bus.page_kind[a];
+        skip[a] = (uint8_t)((kind != SALLY_PAGE_RAM && kind != SALLY_PAGE_ROM) ||
+                            os_code_at(kind == SALLY_PAGE_ROM, (uint16_t)(a << 8)));
+    }
+    for (a = 0; a < 65536u; a++)
+        if (skip[a >> 8] || peek(&m.bus, (uint16_t)a, &mem[a]) < 0)
+            mem[a] = 0;
+    n = sp_keyuse_scan(mem, skip, &first);
+    if (n > scan_hits) {
+        scan_hits = n;
+        scan_first = first;
+    }
 }
 
 /* ---- Machine selection (FR-25b, FR-06) ---------------------------------- */
@@ -1414,11 +1594,21 @@ static int verify_run(const char *exe, run *r, unsigned long frames)
 
 typedef struct report_info {
     const char *image_path, *out, *target, *os_path;
-    int pal, os_override, verified, cross;
+    int pal, os_override, touch_keyboard, verified, cross;
     unsigned long frames, rom_seen, ram_seen, rom_flow_added, rom_scan_added, ram_scan_added, conflicts;
     const char *db_path;
     unsigned long db_before, db_after, db_merges;
+    const char *key_text;
+    int keys_on;
 } report_info;
+
+static unsigned capture_runs(void)
+{
+    unsigned i, n = 0;
+    for (i = 0; i < nruns; i++)
+        n += runs[i].capture != 0;
+    return n;
+}
 
 static void json_str(FILE *o, const char *s)
 {
@@ -1462,10 +1652,18 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "target           %s %s%s\n", ri->target, strcmp(ri->target, "android") == 0 ? "arm64-v8a" : "x86-64",
             ri->cross ? " (cross-target build, FR-04: TC-04 ran on a host build of the same C; the output was not run "
                         "on its target)" : "");
+    fprintf(t, "keyboard use     %s\n", ri->key_text);
+    if (strcmp(ri->target, "android") == 0)
+        fprintf(t, "touch keyboard   %s\n", ri->touch_keyboard ? "on" : "off");
     fprintf(t, "overrides        %s%s%s\n", ri->pal ? "--pal " : "", ri->os_override ? "--os " : "",
             (!ri->pal && !ri->os_override) ? "none" : "");
     fprintf(t, "output           %s\n\n", ri->out);
-    fprintf(t, "capture: %u runs of %lu frames\n", nruns - 1u, ri->frames);
+    fprintf(t, "capture: %u runs of %lu frames\n", capture_runs(), ri->frames);
+    if (!ri->keys_on)
+        fprintf(t, "  key presses                       off (--no-keys)\n");
+    else
+        fprintf(t, "  key branches (FR-59)              %lu of %u frames in %u rounds: %lu new instructions, %lu in the "
+                   "last round\n", key_branches, (unsigned)SP_KEY_BRANCH_FRAMES, key_rounds, key_new, key_last_new);
     fprintf(t, "  capture database                  %s\n", ri->db_path);
     fprintf(t, "  database instruction addresses    %lu before this port, %lu after (%lu merges)\n", ri->db_before,
             ri->db_after, ri->db_merges);
@@ -1527,6 +1725,12 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(j, ", \"sha256\": \"%s\", \"override\": %s},\n", os_sha, ri->os_override ? "true" : "false");
     fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-%s\",\n  \"cross_target\": %s,\n", ri->target,
             strcmp(ri->target, "android") == 0 ? "arm64_v8a" : "x86_64", ri->cross ? "true" : "false");
+    fprintf(j, "  \"touch_keyboard\": %s,\n", ri->touch_keyboard ? "true" : "false");
+    fprintf(j, "  \"keyboard\": {\"reads_keys\": %s, \"text\": ", keyuse.kinds ? "true" : "false");
+    json_str(j, ri->key_text);
+    fprintf(j, ", \"possible_reads\": %u, \"key_presses\": %s, \"branches\": %lu, \"rounds\": %u, "
+               "\"new_instructions\": %lu, \"new_in_last_round\": %lu},\n",
+            scan_hits, ri->keys_on ? "true" : "false", key_branches, key_rounds, key_new, key_last_new);
     fprintf(j, "  \"overrides\": [%s%s%s],\n", ri->pal ? "\"pal\"" : "", (ri->pal && ri->os_override) ? ", " : "",
             ri->os_override ? "\"os\"" : "");
     fprintf(j, "  \"output\": ");
@@ -1537,7 +1741,7 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
                "\"blocks\": %lu, \"variant_addresses\": %lu, \"variants\": %lu, "
                "\"code_write_addresses\": %lu, \"indirect_targets\": %lu, \"io_steps\": %lu, "
                "\"db_addresses_before\": %lu, \"db_addresses_after\": %lu, \"db_merges\": %lu, \"db\": ",
-            nruns - 1u, ri->frames, ri->rom_seen, ri->ram_seen, ri->rom_flow_added, ri->rom_scan_added, ri->ram_scan_added,
+            capture_runs(), ri->frames, ri->rom_seen, ri->ram_seen, ri->rom_flow_added, ri->rom_scan_added, ri->ram_scan_added,
             machine_xl ? xl_rom_count() : 0u, translated, nblocks, ri->conflicts, nvariants,
             ncode_writes, nindirect, io_steps, ri->db_before, ri->db_after, ri->db_merges);
     json_str(j, ri->db_path);
@@ -1592,9 +1796,16 @@ static int usage(void)
             "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
             "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
             "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT] [--device]\n"
+            "                      [--no-keys] [--touch-keyboard] [--no-touch-keyboard]\n"
             "  --target android         an APK for arm64-v8a (FR-07); co-simulation uses a host build\n"
             "  --device                 with --target android: run each co-simulation run on the device\n"
             "                           that adb finds, and compare the hashes (TC-33)\n"
+            "  --touch-keyboard, --no-touch-keyboard\n"
+            "                           with --target android: the game gets, or does not get, a KEYS button,\n"
+            "                           which opens an Atari keyboard on the screen (FR-58). Default: the game\n"
+            "                           gets it if the tool finds that the game reads the keyboard.\n"
+            "  --no-keys                no key presses in the capture (FR-59). The port is faster, but a key can\n"
+            "                           get to missed code.\n"
             "  --resume-capture REPORT  capture from the snapshot of a missed-code report (FR-48). Each\n"
             "                           --rec FILE then gives one run from the snapshot, with the frame\n"
             "                           numbers of the report. With no --rec: one run with no input and\n"
@@ -2125,7 +2336,7 @@ static int check_rec_main(int argc, char **argv)
         return 1;
     if (resume != NULL && (rc = load_resume(resume, frames)) != 0)
         return rc;
-    if (interp_run(&rec_buf, pal, 0, have_resume, frames, &all, &audio) != 0)
+    if (interp_run(&rec_buf, pal, 0, have_resume, 0, frames, &all, &audio) != 0)
         return 1;
     printf("frames %lu all_hash %016llx audio_hash %016llx\n", frames, (unsigned long long)all,
            (unsigned long long)audio);
@@ -2352,7 +2563,7 @@ static int batch_item_main(int argc, char **argv)
         goto row;
     }
     snprintf(cmd, sizeof cmd,
-             "\"%s\" port --image-list \"%s\" --image-index %lu --out \"%s\" --frames %lu --random-runs 1 2>&1", self,
+             "\"%s\" port --image-list \"%s\" --image-index %lu --out \"%s\" --frames %lu --random-runs 1 --no-keys 2>&1", self,
              list, idx, outp, frames);
     p = open_cmd(cmd, buf, sizeof buf);
     if (p == NULL) {
@@ -2444,7 +2655,10 @@ int main(int argc, char **argv)
     unsigned nrec = 0, i, random_runs = 4;
     unsigned long frames = 18000, seed = 1;
     int pal = 0, verify = 1, scan = 1, linux_target, os_override = 0, cosim_ok = 1;
-    int android_target, device = 0, device_ok = 1;
+    int android_target, device = 0, device_ok = 1, touch_keyboard = -1; /* -1: the tool selects */
+    int keys_on = 1;
+    unsigned key_run = MAX_RUNS;
+    char key_text[200];
     char host_exe[PATH_CAP + 64], why[300];
     char out[PATH_CAP], work[PATH_CAP], path[PATH_CAP + 64], gen_c[PATH_CAP + 64], rsp[PATH_CAP + 64];
     char txt[PATH_CAP + 64], json[PATH_CAP + 64], name[48], msg[256], db_path[PATH_CAP + 128];
@@ -2500,7 +2714,7 @@ int main(int argc, char **argv)
             machine_arg = argv[++k];
         else if (!strcmp(argv[k], "--ntsc"))
             pal = 0;
-        else if (!strcmp(argv[k], "--rec") && k + 1 < argc && nrec < MAX_RUNS - 8u)
+        else if (!strcmp(argv[k], "--rec") && k + 1 < argc && nrec < MAX_RUNS - 16u)
             user_rec[nrec++] = argv[++k];
         else if (!strcmp(argv[k], "--frames") && k + 1 < argc)
             frames = strtoul(argv[++k], NULL, 10);
@@ -2512,6 +2726,12 @@ int main(int argc, char **argv)
             scan = 0;
         else if (!strcmp(argv[k], "--device"))
             device = 1;
+        else if (!strcmp(argv[k], "--touch-keyboard"))
+            touch_keyboard = 1;
+        else if (!strcmp(argv[k], "--no-touch-keyboard"))
+            touch_keyboard = 0;
+        else if (!strcmp(argv[k], "--no-keys"))
+            keys_on = 0;
         else if (!strcmp(argv[k], "--no-verify"))
             verify = 0;
         else if (!strcmp(argv[k], "--resume-capture") && k + 1 < argc)
@@ -2535,7 +2755,7 @@ int main(int argc, char **argv)
     if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0 && strcmp(target, "android") != 0)
         return usage();
     android_target = strcmp(target, "android") == 0;
-    if (device && !android_target)
+    if ((device || touch_keyboard >= 0) && !android_target)
         return usage();
     if (android_target) {
         if (sp_android_check(why, sizeof why) != 0) {
@@ -2667,8 +2887,16 @@ int main(int argc, char **argv)
     if (write_rec(path, 1, (uint32_t)(seed + 1000003u), 0, frames))
         return 1;
     add_run("extra (not captured)", path, 0);
+    if (keys_on) {
+        /* FR-59: this run finds out if the game reads the keyboard. */
+        snprintf(path, sizeof path, "%s/keys_1.rec", work);
+        if (sp_keys_write_rec(path, (uint32_t)(seed + 3000017u), 1, frames))
+            return 1;
+        key_run = nruns;
+        add_run("all keys 1", path, 1);
+    }
 
-    printf("capture: %u runs of %lu frames\n", nruns - 1u, frames);
+    printf("capture: %u runs of %lu frames\n", capture_runs(), frames);
     fflush(stdout);
     for (i = 0; i < nruns; i++) {
         sally_rec *r = NULL;
@@ -2677,11 +2905,39 @@ int main(int argc, char **argv)
                 return 1;
             r = &rec_buf;
         }
-        if (interp_run(r, pal, runs[i].capture, runs[i].resume, frames, &runs[i].all, &runs[i].audio))
+        if (interp_run(r, pal, runs[i].capture, runs[i].resume, keys_on && runs[i].capture ? KEY_POINTS_RUN : 0u,
+                       frames, &runs[i].all, &runs[i].audio))
             return 1;
         if (i == 0)
             memcpy(ram_snap, m.bus.ram, sizeof ram_snap);
+        key_scan();
+        if (i == key_run && (keyuse.kinds || scan_hits)) {
+            snprintf(path, sizeof path, "%s/keys_2.rec", work);
+            if (sp_keys_write_rec(path, (uint32_t)(seed + 3007937u), 0, frames))
+                return 1;
+            add_run("all keys 2, no joystick", path, 1);
+            snprintf(path, sizeof path, "%s/keys_extra.rec", work);
+            if (sp_keys_write_rec(path, (uint32_t)(seed + 4000037u), 1, frames))
+                return 1;
+            add_run("extra keys (not capt.)", path, 0);
+        }
     }
+    if (keys_on && (keyuse.kinds || scan_hits) && key_branch_capture(KEY_POINTS_RUN, (uint32_t)seed))
+        return 1;
+    if (keyuse.kinds)
+        sp_keyuse_text(&keyuse, key_text, sizeof key_text);
+    else if (scan_hits)
+        snprintf(key_text, sizeof key_text, "possible: %u instructions that did not run, the first at $%04X", scan_hits,
+                 scan_first);
+    else
+        snprintf(key_text, sizeof key_text, "none found");
+    printf("keyboard use: %s\n", key_text);
+    if (touch_keyboard < 0)
+        touch_keyboard = android_target && (keyuse.kinds || scan_hits);
+    else if (android_target && !touch_keyboard && (keyuse.kinds || scan_hits))
+        warn("the game reads the keyboard, but the port has no keyboard on the screen (--no-touch-keyboard)");
+    if (android_target)
+        printf("touch keyboard: %s\n", touch_keyboard ? "on" : "off");
     runs_to_db(&run_db);
     sp_capdb_merge(&db, &run_db);
     db_to_capture(&db);
@@ -2744,7 +3000,7 @@ int main(int argc, char **argv)
                 b = q + 1;
         n = strcspn(b, ".");
         snprintf(label, sizeof label, "%.*s", (int)(n < 64 ? n : 64), b);
-        if (sp_android_build(gen_c, work, out, image_sha, label))
+        if (sp_android_build(gen_c, work, out, image_sha, label, touch_keyboard))
             return 1;
     }
     printf("wrote %s\n", out);
@@ -2792,7 +3048,10 @@ int main(int argc, char **argv)
     ri.os_path = os_path;
     ri.pal = pal;
     ri.os_override = os_override;
+    ri.touch_keyboard = touch_keyboard;
     ri.verified = verify;
+    ri.key_text = key_text;
+    ri.keys_on = keys_on;
     ri.frames = frames;
     ri.rom_seen = rom_seen;
     ri.ram_seen = ram_seen;

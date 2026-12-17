@@ -53,7 +53,7 @@ The words "native executable" in this document mean a self-contained, per-game n
 - **FR-04 [Scale v0.4]** The tool MUST build for the other OS target from each of the two hosts (Windows host to Linux output, and Linux host to Windows output). Origin: research.
 - **FR-05 [MVP v0.3]** The tool MUST have a batch mode that ports and tests a folder of images. The batch mode MUST write one status row for each title. Origin: VISION Bet 5.
 - **FR-06 [MVP v0.2]** The tool MUST let the user override detected configuration values (machine model, NTSC/PAL, OS build, BASIC on or off) on the command line. It MUST record the override in the port report. Origin: research.
-- **FR-07 [Android]** The tool MUST make an Android package (APK) for arm64-v8a from one image with one command (`sallyport port <image> --target android`). The APK MUST be signed with a local key that is not in the repository. No string from the image goes into the manifest (invariant 6). Origin: owner, decision 22.
+- **FR-07 [Android]** The tool MUST make an Android package (APK) for arm64-v8a from one image with one command (`sallyport port <image> --target android`). The APK MUST be signed with a local key that is not in the repository. No string from the image goes into the manifest (invariant 6). `docs/ANDROID.md` gives the procedure for the port and the install. Origin: owner, decision 22.
 
 ### 1.2 Image formats
 
@@ -126,8 +126,10 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **FR-53 [MVP v0.2]** The executable MUST output POKEY audio at 48 kHz (or the device rate) with no sound interruptions that the user can hear in usual operation. Origin: owner.
 - **FR-54 [vNext]** The executable SHOULD support paddles (analog stick) and lightgun (mouse) titles. Origin: owner, research.
 - **FR-55 [MVP v0.2]** The executable MUST pause when the window is not active (configurable). It MUST NOT run the game faster or slower than the original frame rate. Origin: owner.
-- **FR-56 [Android]** The Android executable MUST show touch controls on the screen: movement (a virtual joystick) on the left of the game picture and fire on the right. It MUST also give the Start, Select, Option and Reset console keys, and a small exit button (owner, 2026-12-13). The touch controls MUST send input only through the shared input path, as the keyboard and the gamepad do (AR-05). Origin: owner, decision 22.
+- **FR-56 [Android]** The Android executable MUST show touch controls on the screen: movement (a virtual joystick) on the left of the game picture and fire on the right. It MUST also give the Start, Select, Option and Reset console keys, and a small exit button off the picture (owner, 2026-12-13 and 2026-12-14). The touch controls MUST send input only through the shared input path, as the keyboard and the gamepad do (AR-05). Origin: owner, decision 22.
 - **FR-57 [Android]** The Android executable MUST pause the game and the audio when it goes to the background, and continue when it comes back. Origin: decision 22.
+- **FR-58 [Android]** An Android port of a game that reads the keyboard (FR-59) MUST give an Atari keyboard on the screen. The options `--touch-keyboard` and `--no-touch-keyboard` replace this selection. The keyboard MUST NOT cover the game picture, and the player can open and close it. Windows and Linux outputs MUST NOT have it, because those computers have a keyboard. Origin: owner, 2026-12-14 and 2026-12-16.
+- **FR-59 [All targets]** The port tool MUST find out if a game reads the keyboard. If it does, the capture MUST press each Atari key alone, with Shift and with Control. It MUST also press Break, and do all of this from more than one state of the game. The port report MUST show the result. Origin: owner, 2026-12-16.
 
 ### 1.7 Enhancement
 

@@ -24,7 +24,8 @@
  * Touch screen (FR-56, sp_touch.h): movement on the left of the picture,
  * fire on the right, START and SELECT at the top left, OPTION and Reset at
  * the top right, a small exit button (X) at the top right corner of the
- * picture. On Android the touch controls are on from the start and
+ * screen. A port with --touch-keyboard also has a KEYS button at the top left
+ * corner, which opens and closes an Atari keyboard. On Android the touch controls are on from the start and
  * the window is full screen in landscape. On other systems they come on
  * with the first touch.
  */
@@ -115,6 +116,14 @@ static void press_console(unsigned bit)
 static sp_touch touch;
 static int touch_on;
 static float touch_aspect; /* width / height of the picture */
+/* 1: the game has the keyboard on the screen (port option --touch-keyboard). */
+#ifndef SP_TOUCH_KEYBOARD
+#define SP_TOUCH_KEYBOARD 0
+#endif
+static int touch_code = -1; /* the Atari key that the touch keyboard holds down */
+_Static_assert((int)SP_TK_SHIFT == (int)SP_MOD_SHIFT && (int)SP_TK_CTRL == (int)SP_MOD_CTRL &&
+                   (int)SP_TK_BREAK == (int)SP_MOD_BREAK,
+               "the touch keyboard uses the modifier bits of sp_input.h");
 
 /* Atari key events go to a queue. Each Atari frame takes a maximum of one
  * event, so a press and a release in one host frame get to POKEY in two
@@ -136,6 +145,22 @@ static void key_event(unsigned code, int down)
  * key events set them. */
 static sp_frame_in prev_in;
 static uint8_t live_mods;
+
+/* The touch keyboard goes into the key state of this frame. */
+static void touch_key_frame(sp_frame_in *cur)
+{
+    int code;
+    uint8_t mods;
+    if (!touch_on)
+        return;
+    sp_touch_key_frame(&touch, &code, &mods);
+    if (touch_code >= 0)
+        cur->keys &= ~((uint64_t)1u << ((unsigned)touch_code & 0x3Fu));
+    if (code >= 0)
+        cur->keys |= (uint64_t)1u << ((unsigned)code & 0x3Fu);
+    touch_code = code;
+    cur->mods |= mods;
+}
 
 /* One queued key event goes into the key state of this frame. */
 static void key_frame(sp_frame_in *cur)
@@ -414,6 +439,22 @@ static void draw_touch(SDL_Renderer *ren, int trig, uint8_t consol, int reset)
         SDL_RenderFillRect(ren, &r);
         draw_label(ren, &r, "X");
     }
+    if (touch.kbd_have) {
+        const sp_rect *b = &touch.kbd_btn;
+        SDL_FRect r = {b->x, b->y, b->w, b->h};
+        SDL_SetRenderDrawColor(ren, 255, 255, 255, touch.kbd_open ? 110 : 40);
+        SDL_RenderFillRect(ren, &r);
+        draw_label(ren, &r, "KEYS");
+    }
+    for (i = 0; touch.kbd_open && i < SP_TOUCH_KEYS; i++) {
+        /* The touch area of a key has no gap to the next key; the drawing has. */
+        const sp_rect *b = &touch.keys[i].r;
+        float in = b->h * 0.04f;
+        SDL_FRect r = {b->x + in, b->y + in, b->w - 2.0f * in, b->h - 2.0f * in};
+        SDL_SetRenderDrawColor(ren, 255, 255, 255, sp_touch_key_lit(&touch, i) ? 130 : 40);
+        SDL_RenderFillRect(ren, &r);
+        draw_label(ren, &r, touch.keys[i].label);
+    }
 }
 
 /* ---- Main loop ------------------------------------------------------------ */
@@ -553,7 +594,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
                 SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
                 if (!touch_on || touch.out_w != (float)ow || touch.out_h != (float)oh) {
                     touch_on = 1;
-                    sp_touch_layout(&touch, (float)ow, (float)oh, touch_aspect);
+                    sp_touch_layout(&touch, (float)ow, (float)oh, touch_aspect, SP_TOUCH_KEYBOARD);
                 }
                 x = e.tfinger.x * (float)ow;
                 y = e.tfinger.y * (float)oh;
@@ -687,6 +728,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
             cur.keys = prev_in.keys;
             key_frame(&cur);
             cur.mods = live_mods;
+            touch_key_frame(&cur);
             if (h->frame_input != NULL)
                 h->frame_input(h->ctx, m, &cur);
             sp_input_apply(m, &prev_in, &cur);
@@ -715,7 +757,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
             SDL_UpdateTexture(tex, NULL, pixels, VIEW_W * 4);
             SDL_GetCurrentRenderOutputSize(ren, &out_w, &out_h);
             if (touch_on && (touch.out_w != (float)out_w || touch.out_h != (float)out_h))
-                sp_touch_layout(&touch, (float)out_w, (float)out_h, touch_aspect);
+                sp_touch_layout(&touch, (float)out_w, (float)out_h, touch_aspect, SP_TOUCH_KEYBOARD);
             if (touch_on) {
                 dst.x = touch.picture.x;
                 dst.y = touch.picture.y;
