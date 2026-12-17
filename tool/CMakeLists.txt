@@ -95,6 +95,11 @@ target_link_libraries(test_keys PRIVATE sally sally_media)
 target_compile_options(test_keys PRIVATE ${SALLY_WARNINGS})
 add_test(NAME keys COMMAND test_keys ${CMAKE_CURRENT_BINARY_DIR})
 
+# sallyport --version prints the version of project() (CMakeLists.txt).
+add_test(NAME tool_version COMMAND sallyport --version)
+string(REPLACE "." "[.]" SP_VERSION_RE "${PROJECT_VERSION}")
+set_tests_properties(tool_version PROPERTIES PASS_REGULAR_EXPRESSION "^sallyport ${SP_VERSION_RE}\r?\n$")
+
 # v0.3 P8: the batch mode with synthetic images (no port, no corpus file).
 if(Python3_Interpreter_FOUND)
   add_test(NAME batch_small

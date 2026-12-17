@@ -121,7 +121,7 @@ The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
 
 ## Port a game
 
-The tool ports standard 8K and 16K cartridges, and XEX files that load into RAM. It also ports games with self-modifying code. The default target is the OS of the host. `--target windows`, `--target linux` and `--target android` select a different target.
+The tool ports standard 8K and 16K cartridges, and XEX files that load into RAM. It also ports games with self-modifying code. The default target is the OS of the host. `--target windows`, `--target linux` and `--target android` select a different target. `sallyport --version` shows the version of the tool.
 
 ### Port a game on Windows
 
@@ -237,14 +237,14 @@ Each executable contains translated game code. It is only for the owner of the g
 
 ## Status
 
-- Version: none. Milestones v0.1, v0.2, v0.3 and A1 (Android) are closed. Milestone v0.4 (self-modifying code) is in progress.
+- Version: 0.4.0 (`sallyport --version` shows it). Milestones v0.1, v0.2, v0.3 and A1 (Android) are closed. Milestone v0.4 (self-modifying code) is in progress.
 - All items of the v0.1 gate pass (owner decision 18). TC-01 passes on Windows and on Linux with the current input records.
 - TC-03 passes with the flag "oracle disagreement: atari800" (owner decision, 2026-12-06). The 5 reference cartridges have frames that differ from atari800. Altirra 4.40 agrees with the core on all 18000 frames of each cartridge.
 - Slice S1 does not wait for a CI run (owner decision 17).
 - v0.2: the port tool makes Windows and Linux executables for the 5 reference cartridges and for 4 XEX games (Joust, Ms. Pac-Man, Star Raiders, Missile Command). Co-simulation (TC-04) passes for each, and the Linux hashes are the same as the Windows hashes. All items of the v0.2 gate pass (owner decisions 16 and 17).
 - v0.3: the owner removed the open items and closed the milestone (owner decision 23).
 - A1: the 5 reference cartridges pass TC-04 and TC-33, and the owner played them on the tablet (owner decision 24).
-- v0.4: 19 games have Linux ports that pass TC-04, with the same hashes as on Windows. 16 games have Android ports that pass TC-04 and TC-33. The owner play test of the 11 Android ports from XEX files is open.
+- v0.4: 19 games have Linux ports that pass TC-04, with the same hashes as on Windows. 16 games have Android ports that pass TC-04 and TC-33. 13 of these games read the keyboard and have the Atari keyboard on the screen. The owner play test of the Android ports from XEX files and of the keyboard is open.
 
 ## Legal
 

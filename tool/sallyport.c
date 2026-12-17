@@ -1793,6 +1793,7 @@ static int usage(void)
             "usage: sallyport port IMAGE [--out FILE] [--target windows|linux|android] [--os FILE] [--pal]\n"
             "                      [--machine 800|xl]\n"
             "       sallyport machine IMAGE [--machine 800|xl] [--os FILE]   (the machine selection only)\n"
+            "       sallyport --version   (print the version and stop)\n"
             "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
             "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
             "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT] [--device]\n"
@@ -2669,6 +2670,10 @@ int main(int argc, char **argv)
     unsigned a;
     int k;
 
+    if (argc == 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
+        printf("sallyport %s\n", SP_SALLY_VERSION); /* from project() in CMakeLists.txt */
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "play") == 0)
         return play_main(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "check-rec") == 0)
