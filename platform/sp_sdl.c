@@ -28,12 +28,21 @@
  * corner, which opens and closes an Atari keyboard. On Android the touch controls are on from the start and
  * the window is full screen in landscape. On other systems they come on
  * with the first touch.
+ * Real devices on Android (FR-56a): SallyActivity.java finds a connected
+ * keyboard and a connected game controller or joystick (USB, Bluetooth or
+ * a network input device). A controller removes the touch stick and fire,
+ * and a keyboard removes the touch keyboard. This layer reads the result
+ * four times in each second, so that a device that comes or goes during
+ * the game changes the controls.
  */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#ifdef SDL_PLATFORM_ANDROID
+#include <jni.h>
+#endif
 
 #include "sp_audio.h"
 #include "sp_input.h"
@@ -96,9 +105,13 @@ static int16_t samples[4096];
 
 /* ---- Input ---------------------------------------------------------------- */
 
-static SDL_Gamepad *pad;
-/* A joystick that is not a gamepad. SDL sends no gamepad events for it. */
-static SDL_Joystick *joy;
+/* All connected gamepads, and all joysticks that are not gamepads (SDL sends
+ * no gamepad events for those). The input is the OR of all of them. On Android
+ * SDL also gives a gamepad mapping to a keyboard with a DPAD source (FR-56a),
+ * thus the first gamepad is not always the real controller. */
+enum { MAX_PADS = 8 };
+static SDL_Gamepad *pads[MAX_PADS];
+static SDL_Joystick *joys[MAX_PADS];
 
 /* A console key press stays on for a minimum number of frames. Some games
  * read CONSOL only every few frames (Asteroids needs about 9), so a short
@@ -121,6 +134,60 @@ static float touch_aspect; /* width / height of the picture */
 #define SP_TOUCH_KEYBOARD 0
 #endif
 static int touch_code = -1; /* the Atari key that the touch keyboard holds down */
+/* FR-56a: the real devices, bit 0 a keyboard, bit 1 a game controller or joystick. */
+enum { DEV_KEYBOARD = 1, DEV_CONTROLLER = 2 };
+static int touch_devs;
+
+/* A new layout for the output size, with the real devices. */
+static void touch_relayout(int out_w, int out_h)
+{
+    sp_touch_layout(&touch, (float)out_w, (float)out_h, touch_aspect, SP_TOUCH_KEYBOARD);
+    sp_touch_devices(&touch, touch_devs & DEV_KEYBOARD, touch_devs & DEV_CONTROLLER);
+}
+
+#ifdef SDL_PLATFORM_ANDROID
+/* The DEV_* bits from SallyActivity.sallyInputDevices() (Java). On an
+ * error, no device: the touch controls stay. */
+static int android_input_devices(void)
+{
+    static jclass cls;
+    static jmethodID mid;
+    static int failed;
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    int bits;
+    if (env == NULL || failed)
+        return 0;
+    if (cls == NULL) {
+        jobject act = (jobject)SDL_GetAndroidActivity();
+        jclass local;
+        if (act == NULL)
+            return 0;
+        /* The class of the activity object: FindClass on this thread does
+         * not see the classes of the app. */
+        local = (*env)->GetObjectClass(env, act);
+        (*env)->DeleteLocalRef(env, act);
+        mid = (*env)->GetStaticMethodID(env, local, "sallyInputDevices", "()I");
+        if (mid == NULL) {
+            (*env)->ExceptionClear(env);
+            (*env)->DeleteLocalRef(env, local);
+            failed = 1;
+            return 0;
+        }
+        cls = (jclass)(*env)->NewGlobalRef(env, local);
+        (*env)->DeleteLocalRef(env, local);
+        if (cls == NULL) {
+            failed = 1;
+            return 0;
+        }
+    }
+    bits = (int)(*env)->CallStaticIntMethod(env, cls, mid);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    return bits & (DEV_KEYBOARD | DEV_CONTROLLER);
+}
+#endif
 _Static_assert((int)SP_TK_SHIFT == (int)SP_MOD_SHIFT && (int)SP_TK_CTRL == (int)SP_MOD_CTRL &&
                    (int)SP_TK_BREAK == (int)SP_MOD_BREAK,
                "the touch keyboard uses the modifier bits of sp_input.h");
@@ -248,7 +315,10 @@ static void read_input(sally_input *in)
             consol_hold[i]--;
         }
     }
-    if (pad != NULL) {
+    for (i = 0; i < MAX_PADS; i++) {
+        SDL_Gamepad *pad = pads[i];
+        if (pad == NULL)
+            continue;
         Sint16 ax = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
         Sint16 ay = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) || ay < -16000)
@@ -268,7 +338,10 @@ static void read_input(sally_input *in)
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST))
             in->consol |= 4;
     }
-    if (joy != NULL) {
+    for (i = 0; i < MAX_PADS; i++) {
+        SDL_Joystick *joy = joys[i];
+        if (joy == NULL)
+            continue;
         int nb = SDL_GetNumJoystickButtons(joy), b;
         Sint16 ax = SDL_GetNumJoystickAxes(joy) >= 2 ? SDL_GetJoystickAxis(joy, 0) : 0;
         Sint16 ay = SDL_GetNumJoystickAxes(joy) >= 2 ? SDL_GetJoystickAxis(joy, 1) : 0;
@@ -416,18 +489,18 @@ static void draw_touch(SDL_Renderer *ren, int trig, uint8_t consol, int reset)
         ky = cy + dy;
     }
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    fill_circle(ren, cx, cy, touch.stick_r, base);
-    fill_circle(ren, kx, ky, touch.stick_r * 0.45f, knob);
-    fill_circle(ren, touch.fire_cx, touch.fire_cy, touch.fire_r, fire);
-    {
+    if (touch.stick_have) { /* FR-56a: no stick and fire with a real controller */
         SDL_FRect fr = {touch.fire_cx - touch.fire_r, touch.fire_cy - touch.fire_r * 0.5f, touch.fire_r * 2.0f,
                         touch.fire_r};
+        fill_circle(ren, cx, cy, touch.stick_r, base);
+        fill_circle(ren, kx, ky, touch.stick_r * 0.45f, knob);
+        fill_circle(ren, touch.fire_cx, touch.fire_cy, touch.fire_r, fire);
         draw_label(ren, &fr, "FIRE");
     }
     for (i = 0; i < SP_TB_COUNT; i++) {
         const sp_rect *b = &touch.buttons[i];
         SDL_FRect r = {b->x, b->y, b->w, b->h};
-        int down = i == SP_TB_RESET ? reset : (consol >> i) & 1u;
+        int down = i == SP_TB_RESET ? reset : (int)((consol >> i) & 1u);
         SDL_SetRenderDrawColor(ren, 255, 255, 255, down ? 110 : 40);
         SDL_RenderFillRect(ren, &r);
         draw_label(ren, &r, names[i]);
@@ -508,6 +581,9 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
     SDL_AudioStream *audio = NULL;
     SDL_AudioSpec spec;
     uint64_t next_ns, frame_ns = h->pal ? PAL_FRAME_NS : NTSC_FRAME_NS;
+#ifdef SDL_PLATFORM_ANDROID
+    uint64_t next_dev_ns = 0;
+#endif
     double aspect = h->pal ? PAL_ASPECT : NTSC_ASPECT;
     unsigned long frames_done = 0;
     int running = 1, focused = 1, paused = 0, background = 0, rc = 0;
@@ -594,7 +670,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
                 SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
                 if (!touch_on || touch.out_w != (float)ow || touch.out_h != (float)oh) {
                     touch_on = 1;
-                    sp_touch_layout(&touch, (float)ow, (float)oh, touch_aspect, SP_TOUCH_KEYBOARD);
+                    touch_relayout(ow, oh);
                 }
                 x = e.tfinger.x * (float)ow;
                 y = e.tfinger.y * (float)oh;
@@ -679,24 +755,36 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
                     press_console(2);
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
-                if (pad == NULL)
-                    pad = SDL_OpenGamepad(e.gdevice.which);
+                for (int i = 0; i < MAX_PADS; i++) {
+                    if (pads[i] == NULL) {
+                        pads[i] = SDL_OpenGamepad(e.gdevice.which);
+                        break;
+                    }
+                }
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
-                if (pad != NULL && SDL_GetGamepadID(pad) == e.gdevice.which) {
-                    SDL_CloseGamepad(pad);
-                    pad = NULL;
+                for (int i = 0; i < MAX_PADS; i++) {
+                    if (pads[i] != NULL && SDL_GetGamepadID(pads[i]) == e.gdevice.which) {
+                        SDL_CloseGamepad(pads[i]);
+                        pads[i] = NULL;
+                    }
                 }
                 break;
             case SDL_EVENT_JOYSTICK_ADDED:
                 /* A gamepad also sends this event; it uses the gamepad path. */
-                if (joy == NULL && !SDL_IsGamepad(e.jdevice.which))
-                    joy = SDL_OpenJoystick(e.jdevice.which);
+                for (int i = 0; i < MAX_PADS && !SDL_IsGamepad(e.jdevice.which); i++) {
+                    if (joys[i] == NULL) {
+                        joys[i] = SDL_OpenJoystick(e.jdevice.which);
+                        break;
+                    }
+                }
                 break;
             case SDL_EVENT_JOYSTICK_REMOVED:
-                if (joy != NULL && SDL_GetJoystickID(joy) == e.jdevice.which) {
-                    SDL_CloseJoystick(joy);
-                    joy = NULL;
+                for (int i = 0; i < MAX_PADS; i++) {
+                    if (joys[i] != NULL && SDL_GetJoystickID(joys[i]) == e.jdevice.which) {
+                        SDL_CloseJoystick(joys[i]);
+                        joys[i] = NULL;
+                    }
                 }
                 break;
             default:
@@ -705,6 +793,18 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
         }
         if (!running)
             break;
+#ifdef SDL_PLATFORM_ANDROID
+        /* FR-56a: four times in each second, the real keyboard and controller. */
+        if (SDL_GetTicksNS() >= next_dev_ns) {
+            int devs = android_input_devices();
+            next_dev_ns = SDL_GetTicksNS() + 250000000ull;
+            if (devs != touch_devs) {
+                touch_devs = devs;
+                if (touch_on)
+                    sp_touch_devices(&touch, touch_devs & DEV_KEYBOARD, touch_devs & DEV_CONTROLLER);
+            }
+        }
+#endif
         if (paused || background || (!focused && pause_on_focus_loss)) {
             /* A pause stops the Atari frame clock (FR-55). */
             SDL_Delay(20);
@@ -757,7 +857,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
             SDL_UpdateTexture(tex, NULL, pixels, VIEW_W * 4);
             SDL_GetCurrentRenderOutputSize(ren, &out_w, &out_h);
             if (touch_on && (touch.out_w != (float)out_w || touch.out_h != (float)out_h))
-                sp_touch_layout(&touch, (float)out_w, (float)out_h, touch_aspect, SP_TOUCH_KEYBOARD);
+                touch_relayout(out_w, out_h);
             if (touch_on) {
                 dst.x = touch.picture.x;
                 dst.y = touch.picture.y;
@@ -780,10 +880,12 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
         }
     }
 
-    if (pad != NULL)
-        SDL_CloseGamepad(pad);
-    if (joy != NULL)
-        SDL_CloseJoystick(joy);
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (pads[i] != NULL)
+            SDL_CloseGamepad(pads[i]);
+        if (joys[i] != NULL)
+            SDL_CloseJoystick(joys[i]);
+    }
     if (audio != NULL)
         SDL_DestroyAudioStream(audio);
     SDL_DestroyTexture(tex);

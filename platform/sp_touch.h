@@ -10,6 +10,11 @@
  * and closes a keyboard under the picture, between the panels; the picture
  * gets smaller, so that the keys do not cover it.
  *
+ * Devices (FR-56a): when a game controller or joystick is connected, the
+ * movement control and the fire button are not shown and have no function.
+ * When a keyboard is connected, the KEYS button and the keyboard are not
+ * shown. The console keys and the exit button stay.
+ *
  * This module has only the layout and the finger logic, with no SDL calls,
  * so that a unit test can examine it (tests/test_touch.c). The
  * platform layer draws the controls and sends the result through the shared
@@ -67,7 +72,11 @@ typedef struct sp_touch {
     sp_rect left, right;            /* the two panels */
     sp_rect buttons[SP_TB_COUNT];   /* console keys, at the top of the panels */
     sp_rect exit_btn;               /* the exit button, at the top right of the screen */
-    int kbd_have;                   /* 1: this game has the keyboard */
+    int kbd_game;                   /* 1: the port gives this game the keyboard */
+    int kbd_have;                   /* 1: the KEYS button is shown (kbd_game and no real keyboard) */
+    int stick_have;                 /* 1: the stick and fire are shown (no real controller) */
+    int dev_keyboard, dev_controller; /* the last values of sp_touch_devices */
+    float btn_side, btn_gap;        /* the size of the exit button, and its gap */
     int kbd_open;                   /* 1: the keyboard is on the screen */
     float pic_aspect;
     sp_rect kbd_btn;                /* the KEYS button, at the top left (no size: no keyboard) */
@@ -87,8 +96,16 @@ typedef struct sp_touch {
 /* Makes the layout for an output of out_w x out_h pixels. pic_aspect is the
  * width / height of the game picture. Each panel gets a minimum of 17% of
  * the width. keyboard: 1 if the game has the keyboard (it starts closed).
- * Removes all fingers. */
+ * Removes all fingers. It sets no devices: after a layout, call
+ * sp_touch_devices again if a keyboard or controller is connected. */
 void sp_touch_layout(sp_touch *t, float out_w, float out_h, float pic_aspect, int keyboard);
+
+/* The devices of the system (FR-56a). keyboard: 1 if a real keyboard is
+ * connected. controller: 1 if a real game controller or joystick is
+ * connected. A controller removes the stick and fire, and their fingers.
+ * A keyboard removes the KEYS button, and closes the touch keyboard. When
+ * the device goes away, the control comes back. */
+void sp_touch_devices(sp_touch *t, int keyboard, int controller);
 
 /* Finger events, in output pixels. A finger that comes down on the picture
  * has no function, but a finger on the exit button has. sp_touch_up returns

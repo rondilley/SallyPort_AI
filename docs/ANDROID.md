@@ -177,6 +177,16 @@ The game runs in landscape. The controls are on the two sides of the picture. A 
 | [X] | Top right corner of the screen | Closes the game |
 | KEYS | Top left corner of the screen | Opens and closes the Atari keyboard. Only a game that reads the keyboard has it. |
 
+### A connected keyboard or game controller
+
+You can connect a keyboard or a game controller to the device with USB or Bluetooth (FR-56a):
+
+- With a game controller or joystick, the touch joystick and FIRE are not shown. Use the controller.
+- You can use more than one controller at the same time. All of them control the Atari joystick 1.
+- With a keyboard, the KEYS button and the touch keyboard are not shown. Use the keyboard. The keys are the same as on Windows and Linux (refer to the README).
+- The console keys and [X] stay.
+- You can connect or disconnect a device during the game. The controls change in less than one second.
+
 When the keyboard is open, the picture becomes smaller, so the keys do not cover it. Shift and Ctrl stay on after a tap, until the next key.
 
 The game and the sound pause when the app goes to the background.
