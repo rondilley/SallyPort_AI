@@ -546,11 +546,17 @@ The AltirraOS and Altirra BASIC notices are in the same about text.
 - **Keys (FR-51, FR-67).** F2 or Enter is START, F3 SELECT, F4 OPTION, F5 the Reset key, and F9 a cold restart. The 400/800 Reset key gives the Reset NMI in the core (ANTIC /RNMI, HRM 2.4 and 4.8). Host letters, digits and punctuation go to the Atari key codes of HRM 5.8 Table 11. Each Atari frame gets a maximum of one key event from the queue. P pauses, F11 or Alt+Enter selects full screen, F1 shows the help and the notices.
 - **Focus (FR-55).** The option `--run-in-background` stops the pause when the window is not active.
 
-**Touch controls (FR-56, FR-58, 2026-12-14).** `platform/sp_touch.c` has the layout and the finger logic, with no SDL calls. Thus the unit test `touch` can examine it on the host. `platform/sp_sdl.c` draws the controls and sends their result through the shared input path (AR-05).
+**Touch controls (FR-56, FR-56a, FR-58, 2026-12-14).** `platform/sp_touch.c` has the layout and the finger logic, with no SDL calls. Thus the unit test `touch` can examine it on the host. `platform/sp_sdl.c` draws the controls and sends their result through the shared input path (AR-05).
 
 - The joystick is in the left panel and fire is in the right panel. The console keys are at the top of the panels. The exit button is at the top right corner of the screen, not on the picture.
 - For a game that reads the keyboard, or with the port option `--touch-keyboard`, the port sets the macro `SP_TOUCH_KEYBOARD`. The game then has a KEYS button, which opens an Atari keyboard with 58 keys. The picture becomes smaller, so the keys do not cover it.
 - Each key from a touch is down for a minimum of 4 frames and up for 2 frames. A queue holds 16 keys. Thus a short tap gets to a game that does not read the keyboard on each frame.
+- **Real devices (FR-56a, 2026-12-20).** SDL3 does not report keyboards on Android. Also, SDL3 opens each device with a direction-key source as a joystick. Thus `SallyActivity.java` finds the devices with its own rules:
+  - It does not use a virtual device (id -1 or `isVirtual`).
+  - A keyboard has the keyboard source and the type `KEYBOARD_TYPE_ALPHABETIC`. The buttons of the tablet (power, volume, touch screen, pen) are not alphabetic.
+  - A controller has the gamepad source, or the joystick source and is not an alphabetic keyboard. The Bluetooth keyboard of the owner (AK820) has the sources `KEYBOARD | DPAD | MOUSE | JOYSTICK`, and it is a keyboard.
+  - An `InputDeviceListener` updates the result. `sp_sdl.c` reads it through JNI four times in each second, and calls `sp_touch_devices`. A controller removes the stick and fire, and a keyboard removes the KEYS button and closes the touch keyboard.
+  - SDL3 also gives a gamepad mapping to the AK820, thus the first gamepad is possibly not the game controller. `sp_sdl.c` opens a maximum of 8 gamepads and 8 other joysticks, and the input is the OR of all of them.
 
 **How it can be incorrect.** The SDL render API possibly does not give exact integer scaling with aspect correction on all drivers. **Mitigation:** render to an intermediate texture at an integer scale. Then do one last aspect-correct scale with linear filtering. Do a test on the two OSes at v0.2.
 
