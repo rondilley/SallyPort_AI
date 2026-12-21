@@ -85,6 +85,7 @@
 #include "sp_xex.h"
 #include "batch.h"
 #include "batch_tc13.h"
+#include "sp_path.h"
 #include "sally.h"
 #include "android.h"
 #include "capdb.h"
@@ -2206,7 +2207,8 @@ static int play_main(int argc, char **argv)
         fprintf(stderr, "sallyport: the output folder path is too long\n");
         return 2;
     }
-    if (SP_MKDIR(dir) != 0 && errno != EEXIST) {
+    /* The --out folder and its parent folders. */
+    if (sp_make_parents(dir) != 0 || (SP_MKDIR(dir) != 0 && errno != EEXIST)) {
         fprintf(stderr, "sallyport: cannot make the folder %s\n", dir);
         return 1;
     }
@@ -2846,6 +2848,10 @@ int main(int argc, char **argv)
     if (snprintf(work, sizeof work, "%s.work", out) >= (int)sizeof work) {
         fprintf(stderr, "sallyport: the output path is too long\n");
         return 2;
+    }
+    if (sp_make_parents(out) != 0) {
+        fprintf(stderr, "sallyport: cannot make the folder of %s\n", out);
+        return 1;
     }
     if (SP_MKDIR(work) != 0 && errno != EEXIST) {
         fprintf(stderr, "sallyport: cannot make the folder %s\n", work);

@@ -95,7 +95,7 @@ CTest runs these tests:
 - The device tests: bus and PIA, ANTIC, GTIA, POKEY.
 - The image parser tests, with fuzz images.
 - The check tools: key and ROM hygiene (TC-22), the link lines (OPR-05, OPR-06), and the build folder guard (`guard_*`).
-- The port tool parts: the capture database (`capdb`), the keyboard use (`keys`) and the TC-13 fields of the batch rows (`batch_tc13`).
+- The port tool parts: the capture database (`capdb`), the keyboard use (`keys`), the TC-13 fields of the batch rows (`batch_tc13`) and the output folders (`sp_path`).
 - The age of `classes.dex`: a compare with the time of the Java source (`android_dex`).
 
 If the TC-02 data is not in the cache, the test reports SKIP, not a pass.
@@ -158,6 +158,8 @@ Then port a game:
 ```
 build/zig-linux-release/tool/sallyport port <cartridge or XEX image> --out <folder>/game [--rec <input recording>]...
 ```
+
+The tool makes the folder of `--out` and its parent folders if they are not there. `sallyport play --out` does the same.
 
 The executable links only libc, libm, libpthread and libdl. SDL3 loads X11 or Wayland, and ALSA, PulseAudio or PipeWire, when the executable starts.
 
@@ -239,7 +241,7 @@ Each executable contains translated game code. It is only for the owner of the g
 
 ## Status
 
-- Version: 0.4.0 (`sallyport --version` shows it). Milestones v0.1, v0.2, v0.3, A1 (Android) and v0.4 (self-modifying code) are closed.
+- Version: 0.4.1 (`sallyport --version` shows it). Milestones v0.1, v0.2, v0.3, A1 (Android) and v0.4 (self-modifying code) are closed.
 - All items of the v0.1 gate pass (owner decision 18). TC-01 passes on Windows and on Linux with the current input records.
 - TC-03 passes with the flag "oracle disagreement: atari800" (owner decision, 2026-12-06). The 5 reference cartridges have frames that differ from atari800. Altirra 4.40 agrees with the core on all 18000 frames of each cartridge.
 - Slice S1 does not wait for a CI run (owner decision 17).

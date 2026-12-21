@@ -237,7 +237,7 @@ static int write_manifest(const char *path, const char *image_sha, const char *l
     fprintf(f,
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
-            "    package=\"org.sallyport.g%s\" android:versionCode=\"1\" android:versionName=\"1.0\">\n"
+            "    package=\"org.sallyport.g%s\" android:versionCode=\"%d\" android:versionName=\"%s\">\n"
             "  <uses-feature android:glEsVersion=\"0x00020000\" />\n"
             "  <uses-feature android:name=\"android.hardware.touchscreen\" android:required=\"false\" />\n"
             "  <uses-feature android:name=\"android.hardware.gamepad\" android:required=\"false\" />\n"
@@ -256,7 +256,7 @@ static int write_manifest(const char *path, const char *image_sha, const char *l
             "    </activity>\n"
             "  </application>\n"
             "</manifest>\n",
-            pkg, lab);
+            pkg, (int)SP_SALLY_VERSION_CODE, SP_SALLY_VERSION, lab);
     return fclose(f) == 0 ? 0 : -1;
 }
 

@@ -607,6 +607,7 @@ Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link 
 - A second ARM64 program has no window. With `--device`, the tool sends it to the device with adb and compares its hashes with the development emulator (TC-33). This does not show that the app itself starts.
 - The tool calls aapt2, zipalign and apksigner directly. It does not use Gradle. `tools/build_android_deps.py` builds SDL3, the Java classes and the local signing key one time. The script compiles the Java classes again each time that it runs. With `--target android`, the tool gives a warning if `SallyActivity.java` is newer than `build/android/classes.dex`, because the APK then does not have the change.
 - The package name comes from the image SHA-256, and the app name comes from the output file name. No string from the image goes into the manifest (invariant 6).
+- The app version is the SallyPort version (`project()` in `CMakeLists.txt`). The version code is the first number x 10000 + the second number x 100 + the third number, so 0.4.1 gives 401. Android installs an APK only if its version code is not lower than the code of the installed app.
 
 **How it can be incorrect.**
 

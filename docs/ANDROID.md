@@ -122,7 +122,7 @@ These checks do not start the app. Thus, always do section 5 also.
 | `--touch-keyboard`, `--no-touch-keyboard` | Gives the game a KEYS button, which opens an Atari keyboard, or removes it. With no option, the tool gives it to each game that reads the keyboard (section 7). |
 | `--no-keys` | No key presses in the capture. The port is faster, but a key can then stop the game. |
 | `--rec <file>` | Adds an input recording to the capture. You can give this option more than one time. |
-| `--out <file>.apk` | The output file. Its name is also the name of the app on the device. |
+| `--out <file>.apk` | The output file. Its name is also the name of the app on the device. The tool makes the folder if it is not there. |
 
 In the name of the app, a `_` becomes a space. `README.md` gives the options that are the same for all targets.
 
@@ -138,7 +138,7 @@ In the name of the app, a `_` becomes a space. `README.md` gives the options tha
 
 ## 5. Install a game and start it
 
-1. Install the APK. The option `-r` replaces an earlier version.
+1. Install the APK. The option `-r` replaces an earlier version. The version of the app is the SallyPort version. Android does not install an APK with a lower version code than the installed app.
 
    ```
    adb install -r build/ports-android-linux/gridrunner.apk

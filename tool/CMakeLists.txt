@@ -25,7 +25,7 @@ set(SALLY_SDL3_OTHER_DIR "${_sally_sdl3_other}" CACHE STRING "SDL3 static build 
 set(SALLY_SDL3_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/SDL3-3.4.22" CACHE PATH "SDL3 source folder")
 
 # The tool also has the shared platform layer, for `sallyport play` (FR-45).
-add_executable(sallyport sallyport.c batch.c batch_tc13.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
+add_executable(sallyport sallyport.c batch.c batch_tc13.c sp_path.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
   ${PROJECT_SOURCE_DIR}/runtime/sp_input.c ${PROJECT_SOURCE_DIR}/platform/sp_sdl.c
   ${PROJECT_SOURCE_DIR}/platform/sp_audio.c ${PROJECT_SOURCE_DIR}/platform/sp_touch.c)
 target_include_directories(sallyport PRIVATE ${PROJECT_SOURCE_DIR}/runtime ${PROJECT_SOURCE_DIR}/platform
@@ -38,6 +38,8 @@ else()
   target_link_libraries(sallyport PRIVATE m pthread dl)
 endif()
 target_compile_options(sallyport PRIVATE ${SALLY_WARNINGS})
+# The Android versionCode must be an integer that increases: 0.4.1 gives 401.
+math(EXPR SP_VERSION_CODE "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
 target_compile_definitions(sallyport PRIVATE
   "SP_ZIG_EXE=\"${ZIG_EXE}\""
   "SP_SRC_DIR=\"${PROJECT_SOURCE_DIR}\""
@@ -45,7 +47,8 @@ target_compile_definitions(sallyport PRIVATE
   "SP_SDL3_LIB=\"${SALLY_SDL3_DIR}/libSDL3.a\""
   "SP_SDL3_LIB_OTHER=\"${SALLY_SDL3_OTHER_DIR}/libSDL3.a\""
   "SP_SDL3_INC=\"${SALLY_SDL3_SRC}/include\""
-  "SP_SALLY_VERSION=\"${PROJECT_VERSION}\"")
+  "SP_SALLY_VERSION=\"${PROJECT_VERSION}\""
+  "SP_SALLY_VERSION_CODE=${SP_VERSION_CODE}")
 
 # A1 (decision 22): the Android target. The paths come from SALLY_ANDROID_SDK
 # at configure time; the newest NDK in <sdk>/ndk is used. With no SDK, the tool
@@ -111,6 +114,12 @@ add_executable(test_batch_tc13 ${PROJECT_SOURCE_DIR}/tests/test_batch_tc13.c bat
 target_include_directories(test_batch_tc13 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_batch_tc13 PRIVATE ${SALLY_WARNINGS})
 add_test(NAME batch_tc13 COMMAND test_batch_tc13 ${CMAKE_CURRENT_BINARY_DIR})
+
+# The port tool makes the folder of --out (tool/sp_path.c).
+add_executable(test_sp_path ${PROJECT_SOURCE_DIR}/tests/test_sp_path.c sp_path.c)
+target_include_directories(test_sp_path PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_sp_path PRIVATE ${SALLY_WARNINGS})
+add_test(NAME sp_path COMMAND test_sp_path ${CMAKE_CURRENT_BINARY_DIR})
 
 # v0.3 P8: the batch mode with synthetic images (no port, no corpus file).
 if(Python3_Interpreter_FOUND)

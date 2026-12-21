@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 # Before project(): stop output into the source tree outside build/.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/sally_build_dir_guard.cmake)
 sally_check_build_dir("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-project(SallyPort VERSION 0.4.0 LANGUAGES C)
+project(SallyPort VERSION 0.4.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
