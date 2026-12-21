@@ -25,7 +25,7 @@ set(SALLY_SDL3_OTHER_DIR "${_sally_sdl3_other}" CACHE STRING "SDL3 static build 
 set(SALLY_SDL3_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/SDL3-3.4.22" CACHE PATH "SDL3 source folder")
 
 # The tool also has the shared platform layer, for `sallyport play` (FR-45).
-add_executable(sallyport sallyport.c batch.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
+add_executable(sallyport sallyport.c batch.c batch_tc13.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
   ${PROJECT_SOURCE_DIR}/runtime/sp_input.c ${PROJECT_SOURCE_DIR}/platform/sp_sdl.c
   ${PROJECT_SOURCE_DIR}/platform/sp_audio.c ${PROJECT_SOURCE_DIR}/platform/sp_touch.c)
 target_include_directories(sallyport PRIVATE ${PROJECT_SOURCE_DIR}/runtime ${PROJECT_SOURCE_DIR}/platform
@@ -95,10 +95,22 @@ target_link_libraries(test_keys PRIVATE sally sally_media)
 target_compile_options(test_keys PRIVATE ${SALLY_WARNINGS})
 add_test(NAME keys COMMAND test_keys ${CMAKE_CURRENT_BINARY_DIR})
 
+# A1: the warning for a classes.dex that is older than the Java source.
+add_executable(test_android_dex ${PROJECT_SOURCE_DIR}/tests/test_android_dex.c android.c)
+target_include_directories(test_android_dex PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_android_dex PRIVATE ${SALLY_WARNINGS})
+add_test(NAME android_dex COMMAND test_android_dex ${CMAKE_CURRENT_BINARY_DIR})
+
 # sallyport --version prints the version of project() (CMakeLists.txt).
 add_test(NAME tool_version COMMAND sallyport --version)
 string(REPLACE "." "[.]" SP_VERSION_RE "${PROJECT_VERSION}")
 set_tests_properties(tool_version PROPERTIES PASS_REGULAR_EXPRESSION "^sallyport ${SP_VERSION_RE}\r?\n$")
+
+# v0.4: the TC-13 fields of the batch status rows (the port JSON report parser).
+add_executable(test_batch_tc13 ${PROJECT_SOURCE_DIR}/tests/test_batch_tc13.c batch_tc13.c)
+target_include_directories(test_batch_tc13 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_batch_tc13 PRIVATE ${SALLY_WARNINGS})
+add_test(NAME batch_tc13 COMMAND test_batch_tc13 ${CMAKE_CURRENT_BINARY_DIR})
 
 # v0.3 P8: the batch mode with synthetic images (no port, no corpus file).
 if(Python3_Interpreter_FOUND)

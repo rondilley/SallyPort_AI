@@ -4,7 +4,8 @@
 The images fail at level a, so the test has no port and needs no corpus
 file: a XEX with a cut segment, an ATR header, a CAS header, a CART file of
 an XEGS type, and a file of a size that is not a cartridge size. The test
-checks the class, the level and the failure class of each row, that the
+checks the class, the level and the failure class of each row, the TC-13
+fields ("-" with no port) and the TC-13 table of the report, that the
 rows have no image bytes (DR-06), and that a file name with a quote and a
 dollar sign does not go into a command line.
 
@@ -41,10 +42,13 @@ def main(exe):
             return 1
         with open(os.path.join(out, "batch_status.tsv"), encoding="utf-8") as f:
             lines = f.read().splitlines()
+        if len(lines[0].split("\t")) != 18:
+            print("FAIL: header with %d fields" % len(lines[0].split("\t")))
+            return 1
         rows = {}
         for line in lines[1:]:
             fld = line.split("\t")
-            if len(fld) != 11:
+            if len(fld) != 18:
                 print("FAIL: row with %d fields: %r" % (len(fld), line))
                 return 1
             rows[fld[1]] = fld
@@ -70,11 +74,17 @@ def main(exe):
             if r[6] != "not run" or r[7] != "not run":
                 print("FAIL: %s: port %s, TC-04 %s" % (name, r[6], r[7]))
                 fails += 1
+            if r[11:18] != ["-"] * 7:
+                print("FAIL: %s: TC-13 fields %s with no port" % (name, r[11:18]))
+                fails += 1
         if os.path.exists(os.path.join(tmp, "pwned")):
             print("FAIL: a file name went into a command line")
             fails += 1
         with open(os.path.join(out, "batch_report.txt"), encoding="utf-8") as f:
             rep = f.read()
+        if "Run-time code (TC-13)" not in rep:
+            print("FAIL: the report has no TC-13 table")
+            fails += 1
         if "combined" in rep.lower() and "no combined pass" not in rep.lower():
             print("FAIL: the report has a combined pass")
             fails += 1

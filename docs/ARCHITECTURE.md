@@ -605,7 +605,7 @@ Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link 
 - The tool compiles the same generated C two times. zig cc makes a host executable for the co-simulation (TC-04). The NDK clang makes the ARM64 code, because SDL3 and the app must link the Android system libraries.
 - `libmain.so` holds the translated code, libsally, the runtime, the platform layer and a static SDL3. The interpreter is not on this link line (AR-07). `--no-undefined` stops the link if a symbol is missing.
 - A second ARM64 program has no window. With `--device`, the tool sends it to the device with adb and compares its hashes with the development emulator (TC-33). This does not show that the app itself starts.
-- The tool calls aapt2, zipalign and apksigner directly. It does not use Gradle. `tools/build_android_deps.py` builds SDL3, the Java classes and the local signing key one time.
+- The tool calls aapt2, zipalign and apksigner directly. It does not use Gradle. `tools/build_android_deps.py` builds SDL3, the Java classes and the local signing key one time. The script compiles the Java classes again each time that it runs. With `--target android`, the tool gives a warning if `SallyActivity.java` is newer than `build/android/classes.dex`, because the APK then does not have the change.
 - The package name comes from the image SHA-256, and the app name comes from the output file name. No string from the image goes into the manifest (invariant 6).
 
 **How it can be incorrect.**
@@ -646,6 +646,8 @@ The command does a cold reset with zeroed RAM and no accelerations (fast boot, f
 ## 13. Decision: the corpus pipeline is a first-class tool command
 
 **Decision.** `sallyport batch <folder>` ports and tests each image. It writes one row for each image to a SQLite database (DR-04). The row holds the hash, name, class, settings, highest TC-05 level, oracle result, failure class (TC-08) and tool version. The command is available from v0.3.
+
+**TC-13 in the batch (v0.4).** Each row also holds the TC-13 counts from the JSON report of its port. The batch report gives the TC-13 counts for each class. The capture of a batch port is short, so these counts are lower than the counts of a full port.
 
 **Alternative.** Ad hoc scripts.
 

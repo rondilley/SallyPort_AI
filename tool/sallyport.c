@@ -84,6 +84,7 @@
 #include "sp_sha256.h"
 #include "sp_xex.h"
 #include "batch.h"
+#include "batch_tc13.h"
 #include "sally.h"
 #include "android.h"
 #include "capdb.h"
@@ -2460,7 +2461,7 @@ static int batch_item_main(int argc, char **argv)
     char list[PATH_CAP + 32], image_path[PATH_CAP], rel[PATH_CAP], rowp[PATH_CAP + 32], outp[PATH_CAP + 32];
     char self[PATH_CAP], cmd[4 * PATH_CAP], buf[4 * PATH_CAP + 8], line[512], last_err[200] = "";
     char cls[32] = "-", mach[32] = "-", level[4] = "-", port_r[16] = "not run", tc04[64] = "not run";
-    char sha[65] = "-", detail[256] = "";
+    char sha[65] = "-", detail[256] = "", tc13[200] = SP_BATCH_TC13_NONE;
     const char *fail = NULL, *dir;
     unsigned long idx, frames, lb;
     unsigned same = 0, total = 0, missed = 0;
@@ -2595,6 +2596,12 @@ static int batch_item_main(int argc, char **argv)
         rc = SP_PCLOSE(p);
     }
     if (wrote) {
+        char jp[PATH_CAP + 48];
+        sp_batch_tc13 t;
+        snprintf(jp, sizeof jp, "%s.report.json", outp);
+        if (sp_batch_tc13_read(jp, &t) == 0)
+            snprintf(tc13, sizeof tc13, "%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu", t.instructions,
+                     t.ram_instructions, t.executions, t.ram_executions, t.not_in_image, t.written, t.variants);
         snprintf(port_r, sizeof port_r, "ok");
         if (cosim_pass && total && same == total)
             snprintf(tc04, sizeof tc04, "pass %u/%u", same, total);
@@ -2639,8 +2646,8 @@ row:
     }
     if (fail == NULL)
         fail = SP_FAIL_NONE;
-    fprintf(o, "%lu\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, rel, sha, cls, mach, level, port_r, tc04, fail,
-            detail[0] ? detail : "-", sally_version());
+    fprintf(o, "%lu\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", idx, rel, sha, cls, mach, level, port_r, tc04,
+            fail, detail[0] ? detail : "-", sally_version(), tc13);
     fclose(o);
     printf("row: %s %s %s %s %s\n", level, port_r, tc04, fail, detail);
     return 0;
@@ -2767,6 +2774,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "sallyport: --target android: %s\n", why);
             return 2;
         }
+        /* A pull can change the Java source and keep the old classes.dex. */
+        if (sp_android_dex_stale(SP_SRC_DIR "/build/android/classes.dex",
+                                 SP_SRC_DIR "/platform/android/org/sallyport/app/SallyActivity.java"))
+            warn("build/android/classes.dex is older than platform/android SallyActivity.java: the APK "
+                 "does not have the change; run python tools/build_android_deps.py");
         /* The co-simulation uses a host executable of the same generated C. */
 #ifdef _WIN32
         linux_target = 0;

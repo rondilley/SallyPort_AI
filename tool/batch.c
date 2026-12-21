@@ -15,6 +15,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 #include "batch.h"
+#include "batch_tc13.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -318,8 +319,8 @@ static void run_item(unsigned long i)
         if (sp_batch_list_get(list, i, full, sizeof full, rel, sizeof rel) != 0)
             snprintf(rel, sizeof rel, "?");
         sp_batch_field(rel);
-        fprintf(t, "%lu\t%s\t-\t-\t-\t-\tnot run\tnot run\t%s\tthe item process stopped with no row (exit %d)\t%s\n",
-                i, rel, SP_FAIL_DEFECT, rc, "-");
+        fprintf(t, "%lu\t%s\t-\t-\t-\t-\tnot run\tnot run\t%s\tthe item process stopped with no row (exit %d)\t%s\t%s\n",
+                i, rel, SP_FAIL_DEFECT, rc, "-", SP_BATCH_TC13_NONE);
         fclose(t);
     }
 }
@@ -352,6 +353,10 @@ static int SDLCALL worker(void *arg)
 typedef struct cls_count {
     char name[32];
     unsigned long n, a, b, port, tc04, xl;
+    /* TC-13: titles with data, with RAM code, with RAM code written after
+     * execution, with variants; and the sums of the counts of all titles. */
+    unsigned long t13, t13_ram, t13_written, t13_variants;
+    unsigned long long s_instr, s_ram_instr, s_exec, s_ram_exec;
     char fail[B_MAX_FAIL][32];
     unsigned long nfail[B_MAX_FAIL];
 } cls_count;
@@ -400,10 +405,15 @@ static int split(char *row, char **f, int max)
     return n;
 }
 
+static double share(unsigned long long part, unsigned long long all)
+{
+    return all ? 100.0 * (double)part / (double)all : 0.0;
+}
+
 static void report(FILE *o, unsigned long dup)
 {
     unsigned i, k;
-    fprintf(o, "SallyPort batch report (FR-05, TC-05 levels a and b, TC-08)\n");
+    fprintf(o, "SallyPort batch report (FR-05, TC-05 levels a and b, TC-08, TC-13)\n");
     fprintf(o, "folder: %s\n", b_folder);
     fprintf(o, "images: %lu (%lu with the same SHA-256 as an earlier image)\n", nfiles, dup);
     fprintf(o, "capture frames for each port run: %lu\n\n", b_frames);
@@ -414,6 +424,17 @@ static void report(FILE *o, unsigned long dup)
     for (i = 0; i < ncls; i++)
         fprintf(o, "%-22s %7lu %7lu %7lu %7lu %7lu %5lu\n", cls[i].name, cls[i].n, cls[i].a, cls[i].b, cls[i].port,
                 cls[i].tc04, cls[i].xl);
+    fprintf(o, "\nRun-time code (TC-13), for each class, from the titles with a port. The capture of a batch\n"
+               "port is short (--frames, 1 random run, no key presses), so the counts are lower than in a full port.\n"
+               "data = titles with TC-13 data. RAM code = titles with instructions in RAM. written = titles with\n"
+               "RAM instructions written after execution. variants = titles with code variants (FR-49).\n"
+               "RAM instr and RAM exec = the RAM share of the sums of all titles of the class. No threshold.\n\n");
+    fprintf(o, "%-22s %7s %8s %7s %8s %9s %8s\n", "class", "data", "RAM code", "written", "variants", "RAM instr",
+            "RAM exec");
+    for (i = 0; i < ncls; i++)
+        fprintf(o, "%-22s %7lu %8lu %7lu %8lu %8.1f%% %7.1f%%\n", cls[i].name, cls[i].t13, cls[i].t13_ram,
+                cls[i].t13_written, cls[i].t13_variants, share(cls[i].s_ram_instr, cls[i].s_instr),
+                share(cls[i].s_ram_exec, cls[i].s_exec));
     fprintf(o, "\nFailure classes (TC-08), for each class:\n");
     for (i = 0; i < ncls; i++) {
         for (k = 0; k < B_MAX_FAIL && cls[i].fail[k][0]; k++)
@@ -437,21 +458,21 @@ static int collect(void)
     }
     fprintf(o, "%s\n", SP_BATCH_ROW_HEADER);
     for (i = 0; i < nfiles; i++) {
-        char *f[12];
+        char *f[SP_BATCH_ROW_FIELDS + 1];
         int n;
         unsigned long k;
         cls_count *c;
         row_path(i, "row", p, sizeof p);
         r = fopen(p, "r");
         if (r == NULL || fgets(row, sizeof row, r) == NULL) {
-            snprintf(row, sizeof row, "%lu\t%s\t-\t-\t-\t-\tnot run\tnot run\t%s\tno row\t-\n", i, files[i],
-                     SP_FAIL_DEFECT);
+            snprintf(row, sizeof row, "%lu\t%s\t-\t-\t-\t-\tnot run\tnot run\t%s\tno row\t-\t%s\n", i, files[i],
+                     SP_FAIL_DEFECT, SP_BATCH_TC13_NONE);
         }
         if (r)
             fclose(r);
         row[strcspn(row, "\r\n")] = 0;
         fprintf(o, "%s\n", row);
-        n = split(row, f, 12);
+        n = split(row, f, SP_BATCH_ROW_FIELDS + 1);
         if (n < 11)
             continue;
         for (k = 0; k < i && strcmp(f[2], "-") != 0; k++)
@@ -473,6 +494,20 @@ static int collect(void)
         if (!strncmp(f[4], "XL", 2))
             c->xl++;
         fail_add(c, f[8]);
+        if (n == SP_BATCH_ROW_FIELDS && strcmp(f[11], "-") != 0) {
+            unsigned long long v[7];
+            int j;
+            for (j = 0; j < 7; j++)
+                v[j] = strtoull(f[11 + j], NULL, 10);
+            c->t13++;
+            c->t13_ram += v[1] != 0;
+            c->t13_written += v[5] != 0;
+            c->t13_variants += v[6] != 0;
+            c->s_instr += v[0];
+            c->s_ram_instr += v[1];
+            c->s_exec += v[2];
+            c->s_ram_exec += v[3];
+        }
     }
     fclose(o);
     snprintf(p, sizeof p, "%s/batch_report.txt", b_out);

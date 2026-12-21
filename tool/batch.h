@@ -12,7 +12,14 @@
 
 /* Status row fields, tab-separated, in this order. No image bytes (DR-06). */
 #define SP_BATCH_ROW_HEADER                                                                                  \
-    "index\tfile\tsha256\tclass\tmachine\tlevel\tport\ttc04\tfailure_class\tdetail\ttool_version"
+    "index\tfile\tsha256\tclass\tmachine\tlevel\tport\ttc04\tfailure_class\tdetail\ttool_version\t"          \
+    "tc13_instructions\ttc13_ram_instructions\ttc13_executions\ttc13_ram_executions\ttc13_ram_not_in_image\t"  \
+    "tc13_ram_written_after_execution\ttc13_variant_addresses"
+
+/* The count of fields in a status row. The 7 TC-13 fields come from the
+ * JSON report of the port (tool/batch_tc13.h); "-" if there is no port. */
+#define SP_BATCH_ROW_FIELDS 18
+#define SP_BATCH_TC13_NONE "-\t-\t-\t-\t-\t-\t-"
 
 /* The failure classes of TC-08. */
 #define SP_FAIL_NONE "-"

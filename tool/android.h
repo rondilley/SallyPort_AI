@@ -17,6 +17,11 @@
 /* 0 if the tool can build for Android, or -1 with the cause in why. */
 int sp_android_check(char *why, size_t cap);
 
+/* 1 if the file java has a later modification time than the file dex: the
+ * classes.dex of tools/build_android_deps.py does not have the change of the
+ * Java source. 0 if not, or if a file is not there. */
+int sp_android_dex_stale(const char *dex, const char *java);
+
 /* Builds <work>/android/verify and out_apk from gen_c. label is the app
  * name: letters, digits, '-' and '_' only (from the output file name, never
  * from the image). touch_keyboard: 1 gives the game the Atari keyboard on the

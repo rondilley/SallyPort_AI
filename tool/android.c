@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #define SP_POPEN _popen
@@ -25,7 +27,6 @@
 #define BAT ".bat"
 #define NDK_HOST "windows-x86_64"
 #else
-#include <sys/stat.h>
 #define SP_POPEN popen
 #define SP_PCLOSE pclose
 #define EXE ""
@@ -55,6 +56,20 @@ int sp_android_check(char *why, size_t cap)
     (void)cap;
     return 0;
 #endif
+}
+
+int sp_android_dex_stale(const char *dex, const char *java)
+{
+#ifdef _WIN32
+    struct _stat64 d, j;
+    if (_stat64(dex, &d) != 0 || _stat64(java, &j) != 0)
+        return 0;
+#else
+    struct stat d, j;
+    if (stat(dex, &d) != 0 || stat(java, &j) != 0)
+        return 0;
+#endif
+    return j.st_mtime > d.st_mtime ? 1 : 0;
 }
 
 #if defined(SP_ANDROID_SDK) && defined(SP_ANDROID_NDK)

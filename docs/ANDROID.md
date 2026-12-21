@@ -53,6 +53,7 @@ Do all steps from the root folder of the repository.
    ```
 
    The output goes into `build/android/`: SDL3 for arm64-v8a, the Java classes and a signing key.
+   After a change to `platform/android/` (for example after a pull), start the script again. It compiles the Java classes again, and it keeps SDL3 and the signing key.
 5. Configure the project with the SDK, and build the port tool again:
 
    ```
@@ -256,6 +257,7 @@ build/zig-linux-release/tool/sallyport play "<image>" --out build/ports-android-
 |---|---|
 | `the tool was built with no Android SDK and NDK` | CMake keeps the SDK path from the first configuration. Do step 5 of section 2 again, with the `-DSALLY_ANDROID_SDK` option. |
 | `build/android is not complete` | Start `python3 tools/build_android_deps.py`. |
+| `warning: build/android/classes.dex is older than platform/android SallyActivity.java` | A change to the Java source is not in `classes.dex`, for example after a pull. Start `python3 tools/build_android_deps.py`. The script compiles the Java classes again. It keeps SDL3 and the signing key. |
 | `install_android_linux.sh: do not run this script with sudo or as root` | Start the script as your usual user. With root, the SDK goes into `/root`. |
 | `adb devices` shows no device | Make sure that USB debugging is on and that Auto Blocker is off. Then use a different cable. Some cables transmit no data. |
 | `adb devices` shows `unauthorized` | Unlock the device and accept the question about this computer. |
