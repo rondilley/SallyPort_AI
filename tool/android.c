@@ -78,8 +78,9 @@ int sp_android_dex_stale(const char *dex, const char *java)
  * (cpu_interp.c) is never in this list (AR-07, OPR-06). */
 static const char *const core_src[] = {"sally_version.c", "bus.c", "pia.c",     "antic.c", "gtia.c",
                                        "reglog.c",        "pokey.c", "machine.c", "state.c", NULL};
-static const char *const runtime_src[] = {"/runtime/sp_runtime.c", "/runtime/sp_xex.c", "/media/report.c",
-                                          "/media/rec.c", "/runtime/sp_input.c", NULL};
+static const char *const runtime_src[] = {"/runtime/sp_runtime.c", "/runtime/sp_xex.c", "/runtime/sp_sio.c",
+                                          "/media/atr.c",          "/media/report.c",   "/media/rec.c",
+                                          "/runtime/sp_input.c",   NULL};
 static const char *const platform_src[] = {"/platform/sp_sdl.c", "/platform/sp_audio.c", "/platform/sp_touch.c",
                                            NULL};
 

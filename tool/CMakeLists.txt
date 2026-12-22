@@ -25,7 +25,7 @@ set(SALLY_SDL3_OTHER_DIR "${_sally_sdl3_other}" CACHE STRING "SDL3 static build 
 set(SALLY_SDL3_SRC "${PROJECT_SOURCE_DIR}/third_party/cache/SDL3-3.4.22" CACHE PATH "SDL3 source folder")
 
 # The tool also has the shared platform layer, for `sallyport play` (FR-45).
-add_executable(sallyport sallyport.c batch.c batch_tc13.c sp_path.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c
+add_executable(sallyport sallyport.c batch.c batch_tc13.c sp_path.c sp_sha256.c capdb.c keys.c android.c ${PROJECT_SOURCE_DIR}/runtime/sp_xex.c ${PROJECT_SOURCE_DIR}/runtime/sp_sio.c
   ${PROJECT_SOURCE_DIR}/runtime/sp_input.c ${PROJECT_SOURCE_DIR}/platform/sp_sdl.c
   ${PROJECT_SOURCE_DIR}/platform/sp_audio.c ${PROJECT_SOURCE_DIR}/platform/sp_touch.c)
 target_include_directories(sallyport PRIVATE ${PROJECT_SOURCE_DIR}/runtime ${PROJECT_SOURCE_DIR}/platform

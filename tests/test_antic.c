@@ -42,13 +42,15 @@ static int log_clock(void *ctx, sally_bus *b)
     return h;
 }
 
+static int boot_pal; /* 1: the next boot() is a PAL ANTIC */
+
 static void boot(void)
 {
     sally_bus_init(&bus);
     bus.trace = NULL;
     bus.page_kind[0xD4] = SALLY_PAGE_IO;
     memset(halted, 0, sizeof halted);
-    sally_antic_power_on(&an, &bus, 0);
+    sally_antic_power_on(&an, &bus, boot_pal);
     CHECK(sally_antic_attach(&an, &bus) == 0);
     sally_bus_set_clock(&bus, log_clock, &an);
     memset(&cpu, 0, sizeof cpu);
@@ -504,6 +506,33 @@ static void test_vcount(void)
     CHECK(rreg(CYC(262, 6), 0x0E) == 0xFF); /* no register: $FF */
 }
 
+/* HRM 4.10 (PAL: VCOUNT to $9B, $9C on cycle 111 of the last line), HRM
+ * 4.1 (PAL: 312 lines of 114 cycles), 4.8 (the VBI at line 248, also on
+ * PAL). */
+static void test_vcount_pal(void)
+{
+    boot_pal = 1;
+    boot();
+    boot_pal = 0;
+    CHECK(an.lines == 312u);
+    CHECK(rreg(CYC(0, 0), 0x0B) == 0);
+    CHECK(rreg(CYC(261, 112), 0x0B) == 0x83); /* no wrap at the NTSC end */
+    CHECK(rreg(CYC(311, 110), 0x0B) == 0x9B);
+    CHECK(rreg(CYC(311, 111), 0x0B) == 0x9C);
+    CHECK(rreg(CYC(311, 112), 0x0B) == 0x00);
+    CHECK(rreg(CYC(312, 5), 0x0B) == 0x00);
+    /* The VBI: NMIEN bit 6 on, NMIST bit 6 set at line 248, cycle 7. */
+    boot_pal = 1;
+    boot();
+    boot_pal = 0;
+    wreg(0, 0x0E, 0x40);
+    wreg(10, 0x0F, 0x00); /* NMIRES: power-on NMIST is $7F */
+    CHECK(rreg(CYC(248, 6), 0x0F) == 0x1F);
+    CHECK(rreg(CYC(248, 7), 0x0F) == 0x5F); /* VBI set at line 248 */
+    run_to(CYC(248, 8));
+    CHECK(bus.nmi_edge == CYC(248, 8));
+}
+
 /* ---- WSYNC ----------------------------------------------------------------- */
 
 static const uint8_t sta_wsync_nop[] = {0x8D, 0x0A, 0xD4, 0xEA, 0xEA, 0xEA};
@@ -631,6 +660,7 @@ int main(void)
     test_nmires();
     test_reset_nmi();
     test_vcount();
+    test_vcount_pal();
     test_wsync_basic();
     test_wsync_dma();
     test_wsync_rmw();

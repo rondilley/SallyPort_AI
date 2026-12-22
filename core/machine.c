@@ -12,19 +12,56 @@
 static void xl_triggers(sally_machine *m)
 {
     sally_gtia_set_trigger(&m->gtia, 2, 0);
-    sally_gtia_set_trigger(&m->gtia, 3, m->bus.xl_cart_len == 0);
+    sally_gtia_set_trigger(&m->gtia, 3, !sally_bus_cart_rd5(&m->bus));
+}
+
+size_t sally_xegs_len(unsigned cart_type, int *switchable)
+{
+    int sw = cart_type >= 33u && cart_type <= 35u;
+    size_t len = 0;
+    if (cart_type == 12u || cart_type == 33u)
+        len = 32768u;
+    else if (cart_type == 13u || cart_type == 34u)
+        len = 65536u;
+    else if (cart_type == 14u || cart_type == 35u)
+        len = 131072u;
+    if (switchable != NULL)
+        *switchable = sw;
+    return len;
+}
+
+/* The cartridge control area $D500-$D5FF (HRM 8.1 "Address regions"). An
+ * XEGS bank select is a write; a read has no effect and no device drives
+ * the bus. On the XL, a disabled cartridge also changes TRIG3 (HRM 2.8
+ * "Cartridge sense (XL/XE only)"). */
+static void cctl_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
+{
+    sally_machine *m = (sally_machine *)ctx;
+    (void)addr;
+    sally_bus_cart_write(b, value);
+    if (m->xl)
+        xl_triggers(m);
 }
 
 static int power_on(sally_machine *m, const uint8_t *os, size_t os_len, const uint8_t *basic, size_t basic_len,
-                    const uint8_t *cart, size_t cart_len, int pal, int xl, sally_cpu_fn reset_fn)
+                    const uint8_t *cart, size_t cart_len, unsigned cart_type, int pal, int xl, int xe,
+                    sally_cpu_fn reset_fn)
 {
     sally_audio_log *audio;
+    int switchable = 0;
+    size_t xegs_len = cart_type ? sally_xegs_len(cart_type, &switchable) : 0;
     if (os == NULL || reset_fn == NULL || os_len != (xl ? SALLY_OS_XL_LEN : SALLY_OS_800_LEN))
         return -1;
     if (xl && basic != NULL && basic_len != SALLY_BASIC_LEN)
         return -1;
-    if (cart_len != 0 && (cart == NULL || (cart_len != 8192u && cart_len != 16384u)))
+    if (xe && !xl)
         return -1;
+    if (cart_type != 0) {
+        if (xegs_len == 0 || cart == NULL || cart_len != xegs_len)
+            return -1;
+    } else if (cart_len != 0 && (cart == NULL || (cart_len != 8192u && cart_len != 16384u))) {
+        return -1;
+    }
     audio = m->pokey.audio;
     memset(m, 0, sizeof *m);
     m->pokey.audio = audio;
@@ -37,8 +74,10 @@ static int power_on(sally_machine *m, const uint8_t *os, size_t os_len, const ui
     if (cart_len != 0)
         memcpy(m->cart, cart, cart_len);
     m->cart_len = cart_len;
+    m->cart_type = cart_type;
     m->pal = pal;
     m->xl = xl;
+    m->xe = xl && xe;
     m->reset_fn = reset_fn;
 
     sally_bus_init(&m->bus);
@@ -47,12 +86,28 @@ static int power_on(sally_machine *m, const uint8_t *os, size_t os_len, const ui
      * FR-25b) has pull-up resistors on the data bus, so a read that no
      * device decodes gives $FF. The 400/800 bus floats. */
     m->bus.unmapped_ff = (uint8_t)(xl != 0);
-    if (xl) {
-        if (sally_bus_map_xl(&m->bus, m->os, os_len, m->basic_len ? m->basic : NULL, m->basic_len,
-                             cart_len ? m->cart : NULL, cart_len) != 0)
+    {
+        size_t std_len = cart_type ? 0 : cart_len;
+        const uint8_t *std = std_len ? m->cart : NULL;
+        if (xl) {
+            if (sally_bus_map_xl(&m->bus, m->os, os_len, m->basic_len ? m->basic : NULL, m->basic_len, std,
+                                 std_len) != 0)
+                return -1;
+            if (m->xe)
+                sally_bus_enable_xe(&m->bus);
+        } else if (sally_bus_map_800(&m->bus, m->os, os_len, std, std_len) != 0) {
             return -1;
-    } else if (sally_bus_map_800(&m->bus, m->os, os_len, cart_len ? m->cart : NULL, cart_len) != 0) {
-        return -1;
+        }
+        if (cart_type != 0) {
+            sally_io_dev cctl;
+            if (sally_bus_map_xegs(&m->bus, m->cart, cart_len, switchable) != 0)
+                return -1;
+            cctl.read = NULL;
+            cctl.write = cctl_write;
+            cctl.ctx = m;
+            if (sally_bus_attach(&m->bus, 0xD5u, cctl) != 0)
+                return -1;
+        }
     }
     sally_antic_power_on(&m->antic, &m->bus, pal);
     if (sally_antic_attach(&m->antic, &m->bus) != 0)
@@ -75,13 +130,21 @@ static int power_on(sally_machine *m, const uint8_t *os, size_t os_len, const ui
 int sally_machine_power_on(sally_machine *m, const uint8_t *os, size_t os_len, const uint8_t *cart,
                            size_t cart_len, int pal, sally_cpu_fn reset_fn)
 {
-    return power_on(m, os, os_len, NULL, 0, cart, cart_len, pal, 0, reset_fn);
+    return power_on(m, os, os_len, NULL, 0, cart, cart_len, 0, pal, 0, 0, reset_fn);
 }
 
 int sally_machine_power_on_xl(sally_machine *m, const uint8_t *os, size_t os_len, const uint8_t *basic,
                               size_t basic_len, const uint8_t *cart, size_t cart_len, int pal, sally_cpu_fn reset_fn)
 {
-    return power_on(m, os, os_len, basic, basic_len, cart, cart_len, pal, 1, reset_fn);
+    return power_on(m, os, os_len, basic, basic_len, cart, cart_len, 0, pal, 1, 0, reset_fn);
+}
+
+int sally_machine_power_on_cfg(sally_machine *m, const sally_machine_cfg *cfg, sally_cpu_fn reset_fn)
+{
+    if (cfg == NULL)
+        return -1;
+    return power_on(m, cfg->os, cfg->os_len, cfg->basic, cfg->basic_len, cfg->cart, cfg->cart_len, cfg->cart_type,
+                    cfg->pal, cfg->xl, cfg->xe, reset_fn);
 }
 
 void sally_machine_run_frame(sally_machine *m, sally_cpu_fn step_fn)

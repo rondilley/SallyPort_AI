@@ -25,6 +25,14 @@ void sally_bus_init(sally_bus *b)
     b->xl_reset_held = 0;
     b->xl_os = b->xl_basic = b->xl_cart = NULL;
     b->xl_cart_len = 0;
+    b->cart_img = NULL;
+    b->cart_img_len = 0;
+    b->cart_banks = 0;
+    b->cart_switchable = 0;
+    b->cart_bank = 0;
+    b->cart_off = 0;
+    b->xe = 0;
+    memset(b->xram, 0, sizeof b->xram);
     b->irq_src = 0;
     b->irq_on = SALLY_NEVER;
     b->irq_off = SALLY_NEVER;
@@ -70,18 +78,28 @@ static void map_kind(sally_bus *b, unsigned first_page, unsigned pages, uint8_t 
  * (cartridge before BASIC before RAM), "Writes to ROM" (a write to a ROM
  * address does not change the RAM: the bus ignores writes to ROM pages);
  * 14 PORTB register (the address ranges). */
+/* HWREF: Altirra HRM 2.7 "Extended memory": "Window control" (bit 4 = 0:
+ * the CPU accesses at $4000-$7FFF go to the extended bank that bits 2 and 3
+ * select), "Separate ANTIC access" (the 130XE: bit 5 = 0 for ANTIC),
+ * "Self-test ROM conflict" (the self-test ROM has priority at $5000-$57FF:
+ * reads from the ROM, writes discarded). */
 void sally_bus_set_portb(sally_bus *b, uint8_t portb)
 {
     int os_on = (portb & 0x01u) != 0;
     if (!b->xl)
         return;
     b->portb = portb;
-    if (os_on && !(portb & 0x80u))
-        map_rom(b, 0x50, b->xl_os + 0x1000, 0x08);
+    if (b->xe)
+        map_kind(b, 0x40, 0x40, (portb & 0x10u) ? SALLY_PAGE_RAM : SALLY_PAGE_XRAM);
     else
         map_kind(b, 0x50, 0x08, SALLY_PAGE_RAM);
+    if (os_on && !(portb & 0x80u))
+        map_rom(b, 0x50, b->xl_os + 0x1000, 0x08);
     map_kind(b, 0x80, 0x40, SALLY_PAGE_RAM);
-    if (b->xl_cart_len == 16384u)
+    if (b->cart_banks && !b->cart_off) {
+        map_rom(b, 0x80, b->cart_img + (size_t)b->cart_bank * 8192u, 0x20);
+        map_rom(b, 0xA0, b->cart_img + b->cart_img_len - 8192u, 0x20);
+    } else if (b->xl_cart_len == 16384u)
         map_rom(b, 0x80, b->xl_cart, 0x40);
     else if (b->xl_cart_len == 8192u)
         map_rom(b, 0xA0, b->xl_cart, 0x20);
@@ -137,6 +155,70 @@ int sally_bus_map_800(sally_bus *b, const uint8_t *os_rom, size_t os_len, const 
     return 0;
 }
 
+/* The XEGS map of the 800 ($8000-$BFFF is RAM when the cartridge is off). */
+static void map_xegs_800(sally_bus *b)
+{
+    if (b->cart_off) {
+        map_kind(b, 0x80, 0x40, SALLY_PAGE_RAM);
+        return;
+    }
+    map_rom(b, 0x80, b->cart_img + (size_t)b->cart_bank * 8192u, 0x20);
+    map_rom(b, 0xA0, b->cart_img + b->cart_img_len - 8192u, 0x20);
+}
+
+/* HWREF: Altirra HRM 8.1 "Address regions" (the left cartridge maps
+ * $8000-$9FFF, $A000-$BFFF and the cartridge control area $D500-$D5FF) and
+ * "Power-on and reset behavior" (no reset line at the cartridge port, so a
+ * System Reset does not change the bank). The XEGS bank rules: atari800
+ * 7.2.1 DOC/cart.txt, types 12 to 14 and 33 to 35 (the last bank fixed at
+ * $A000, the low bits of a byte written to $D500-$D5FF select the bank at
+ * $8000, bank 0 first, bit 7 disables a switchable cartridge). */
+int sally_bus_map_xegs(sally_bus *b, const uint8_t *img, size_t len, int switchable)
+{
+    if (img == NULL || (len != 32768u && len != 65536u && len != SALLY_XEGS_MAX_LEN))
+        return -1;
+    if (b->xl ? b->xl_cart_len != 0 : b->page_kind[0x80] != SALLY_PAGE_RAM || b->page_kind[0xA0] != SALLY_PAGE_RAM)
+        return -1;
+    b->cart_img = img;
+    b->cart_img_len = len;
+    b->cart_banks = (uint8_t)(len / 8192u);
+    b->cart_switchable = (uint8_t)(switchable != 0);
+    b->cart_bank = 0;
+    b->cart_off = 0;
+    if (b->xl)
+        sally_bus_set_portb(b, b->portb);
+    else
+        map_xegs_800(b);
+    return 0;
+}
+
+void sally_bus_cart_write(sally_bus *b, uint8_t value)
+{
+    if (!b->cart_banks)
+        return;
+    b->cart_bank = (uint8_t)(value & (b->cart_banks - 1u));
+    b->cart_off = (uint8_t)(b->cart_switchable && (value & 0x80u));
+    if (b->xl)
+        sally_bus_set_portb(b, b->portb);
+    else
+        map_xegs_800(b);
+}
+
+int sally_bus_cart_rd5(const sally_bus *b)
+{
+    if (b->cart_banks)
+        return !b->cart_off;
+    return b->xl ? b->xl_cart_len != 0 : b->page_kind[0xA0] == SALLY_PAGE_ROM;
+}
+
+void sally_bus_enable_xe(sally_bus *b)
+{
+    if (!b->xl)
+        return;
+    b->xe = 1;
+    sally_bus_set_portb(b, b->portb);
+}
+
 int sally_bus_attach(sally_bus *b, unsigned page, sally_io_dev dev)
 {
     if (page < SALLY_IO_FIRST_PAGE || page >= SALLY_IO_FIRST_PAGE + SALLY_IO_PAGES)
@@ -179,6 +261,8 @@ static uint8_t mem_read(sally_bus *b, uint16_t addr)
     switch (b->page_kind[page]) {
     case SALLY_PAGE_RAM:
         return b->ram[addr];
+    case SALLY_PAGE_XRAM:
+        return sally_bus_ram_byte(b, addr);
     case SALLY_PAGE_ROM:
         return b->page_rom[page][addr & 0xFFu];
     default: {
@@ -238,6 +322,10 @@ void sally_bus_write(sally_bus *b, uint16_t addr, uint8_t value)
         b->ram[addr] = value;
         b->page_version[page]++;
         break;
+    case SALLY_PAGE_XRAM:
+        b->xram[(((unsigned)b->portb >> 2) & 3u) * 16384u + (addr & 0x3FFFu)] = value;
+        b->page_version[page]++;
+        break;
     case SALLY_PAGE_ROM:
         break;
     default: {
@@ -269,16 +357,25 @@ void sally_bus_set_clock(sally_bus *b, sally_bus_clock_fn fn, void *ctx)
 uint8_t sally_bus_peek(const sally_bus *b, uint16_t addr)
 {
     unsigned p = addr >> 8;
-    if (b->page_kind[p] == SALLY_PAGE_RAM)
-        return b->ram[addr];
+    if (SALLY_PAGE_IS_RAM(b->page_kind[p]))
+        return sally_bus_ram_byte(b, addr);
     if (b->page_kind[p] == SALLY_PAGE_ROM && b->page_rom[p] != NULL)
         return b->page_rom[p][addr & 0xFFu];
     return 0xFFu;
 }
 
+/* HWREF: Altirra HRM 2.7 "Separate ANTIC access": on the 130XE, port B bit
+ * 5 = 0 sends the ANTIC reads at $4000-$7FFF to the extended bank of bits 2
+ * and 3, independent of the CPU window (bit 4). */
 uint8_t sally_bus_dma_read(sally_bus *b, uint16_t addr)
 {
-    uint8_t v = mem_read(b, addr);
+    uint8_t v;
+    unsigned page = (unsigned)(addr >> 8);
+    if (b->xe && page >= 0x40u && page < 0x80u && b->page_kind[page] != SALLY_PAGE_ROM)
+        v = (b->portb & 0x20u) ? b->ram[addr]
+                               : b->xram[(((unsigned)b->portb >> 2) & 3u) * 16384u + (addr & 0x3FFFu)];
+    else
+        v = mem_read(b, addr);
     b->data = v;
     return v;
 }

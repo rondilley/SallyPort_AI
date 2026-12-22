@@ -335,7 +335,7 @@ static void test_bad_files(void)
     } while (0)
 
     MUTATE(work[0] = 'X', "magic");
-    MUTATE(put32(work + 8, 2), "version");
+    MUTATE(put32(work + 8, SALLY_STATE_VERSION + 1u), "version");
     MUTATE(put32(work + 12, 6), "block count");
     MUTATE(put32(work + 12, 0xFFFFFFFFu), "block count max");
     for (k = 0; k < 7; k++) {

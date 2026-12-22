@@ -31,8 +31,21 @@ With --smc (v0.4), the tool compares the XEX titles with run-time code of
 the v0.4 set in place of the 5 MVP XEX titles. --xl selects the titles that
 the machine probe gives the XL; without --xl, the titles on the 800.
 
+With --xegs (v0.5), the tool compares the 2 XEGS titles of the v0.5 gate
+(decision 27) on the XL/XE 64K model (implies --xl). Altirra gets the CART
+type of the header as /cartmapper. --roms is the folder with the corpus
+cartridges.
+
+With --disk (v0.5), the tool compares the 3 k-file ATR titles of the v0.5
+gate (decision 27). Altirra boots the disk with its SIO patch on (/siopatch,
+settings parity with the SIO service of the ports, ARCHITECTURE section 12),
+and sp_rows boots it with runtime/sp_sio.c. Each title has its machine: the
+XL/XE 64K, or the 130XE (/hardware:130xe /memsize:128K, sp_rows --xe).
+--roms is the ATR folder of the corpus.
+
 Usage: altirra_compare.py --build DIR --roms DIR [--frames N] [--only NAME]
                           [--altirra DIR] [--timeout S] [--xl] [--xex] [--smc]
+                          [--xegs] [--disk]
 Exit code: 0 if no frame differs, 1 if a frame differs or a run fails.
 """
 import argparse
@@ -76,6 +89,37 @@ XEX_SMC_XL = [
 ]
 
 
+# The v0.5 XEGS titles (decision 27), CART files in the corpus folder.
+XEGS_V05 = [
+    ("foodfight", "Food Fight (1987)(Atari).bin"),
+    ("desertfalcon", "Desert Falcon (1988)(Atari).bin"),
+]
+
+
+# The v0.5 PAL title (decision 27), in the XEX folder of the corpus: the
+# 800 (the machine probe of the port tool), PAL on both sides.
+PAL_V05 = [
+    ("canyonclimber", "C/Canyon Climber (1982)(Datasoft)(PAL).xex"),
+]
+
+# The v0.5 k-file ATR titles (decision 27), in the ATR folder of the corpus,
+# with the machine of each port.
+DISK_V05 = [
+    ("alleycat", "A/Alley Cat (1983)(Synapse)[k-file].atr", "xl"),
+    ("beamrider", "B/Beamrider (1984)(Activision)[k-file].atr", "xl"),
+    ("karateka", "K/Karateka (1985)(Broderbund)[cr Mian-Software](130XE)[k-file].atr", "130xe"),
+]
+
+
+def cart_type(path):
+    """The type of a CART file header, or None for a raw dump."""
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if len(head) == 16 and head[:4] == b"CART":
+        return struct.unpack(">I", head[4:8])[0]
+    return None
+
+
 def load_rows(path):
     """Returns (header line, list of frames, each a tuple of 240 row hashes)."""
     with open(path, "rb") as f:
@@ -103,8 +147,10 @@ def runs(frames):
     return out
 
 
-def run_altirra(exe, cart, mapper, rec, out, rnd_log, frames, timeout, xl=False, xex=None):
-    """xex: None for a cartridge, else (xex file, segment table) for SP_XEX."""
+def run_altirra(exe, cart, mapper, rec, out, rnd_log, frames, timeout, xl=False, xex=None, disk=False, xe=False,
+                pal=False):
+    """xex: None for a cartridge, else (xex file, segment table) for SP_XEX.
+    disk: cart is an ATR image, with the SIO patch on. xe: the 130XE."""
     for p in (cart, rec, out):
         if '"' in p:
             raise ValueError("path with a quote character: " + p)
@@ -115,16 +161,22 @@ def run_altirra(exe, cart, mapper, rec, out, rnd_log, frames, timeout, xl=False,
     # /kernel:lle is the AltirraOS for the 800. The XL needs /kernel:llexl,
     # else Altirra runs the 800 kernel on the XL hardware (src/Altirra/source/
     # main.cpp, the "kernel" switch).
-    hw = ("/hardware:800xl /memsize:64K /kernel:llexl" if xl
+    hw = ("/hardware:130xe /memsize:128K /kernel:llexl" if xe
+          else "/hardware:800xl /memsize:64K /kernel:llexl" if xl
           else "/hardware:800 /memsize:48K /kernel:lle")
-    media = "" if xex else '/cartmapper:%d /cart:"%s" ' % (mapper, cart)
-    cmdline = ('"%s" /portabletemp /skipsetup /debug /autotest %s /ntsc '
+    # /bootro: the disk is write-protected, as in the ports (runtime/sp_sio.c).
+    media = ("" if xex else '/siopatch /bootro /disk:"%s" ' % cart if disk
+             else '/cartmapper:%d /cart:"%s" ' % (mapper, cart))
+    cmdline = ('"%s" /portabletemp /skipsetup /debug /autotest %s %s '
                '/nobasic /nocheats %s/debugcmd:"%s"'
-               % (exe, hw, media, dbg))
+               % (exe, hw, "/pal" if pal else "/ntsc", media, dbg))
     env = dict(os.environ, SP_RND_LOG=rnd_log)
     if xex:
         env["SP_XEX"] = xex[0]
         env["SP_XEX_TABLE"] = xex[1]
+    # The hook turns the SIO patches off, then on again for a disk title
+    # (harness/altirra/sp_hook.inc, SP_SIOPATCH).
+    env["SP_SIOPATCH"] = "1" if disk else "0"
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = 7  # SW_SHOWMINNOACTIVE: minimized, no focus
@@ -153,8 +205,13 @@ def main(argv):
     ap.add_argument("--xl", action="store_true", help="XL/XE 64K model with the AltirraOS XL kernel")
     ap.add_argument("--xex", action="store_true", help="the 5 MVP XEX titles (--roms: the XEX folder)")
     ap.add_argument("--smc", action="store_true", help="the v0.4 XEX titles with run-time code (implies --xex)")
+    ap.add_argument("--xegs", action="store_true", help="the v0.5 XEGS titles (implies --xl)")
+    ap.add_argument("--disk", action="store_true", help="the v0.5 k-file ATR titles (implies --xl)")
+    ap.add_argument("--pal", action="store_true", help="the v0.5 PAL XEX title (implies --xex)")
     a = ap.parse_args(argv)
-    if a.smc:
+    if a.xegs or a.disk:
+        a.xl = True
+    if a.smc or a.pal:
         a.xex = True
     if os.name != "nt":
         print("altirra_compare: Windows only", file=sys.stderr)
@@ -168,19 +225,22 @@ def main(argv):
             print("altirra_compare: not found: %s (run tools/altirra_build.py and the CMake build)" % p,
                   file=sys.stderr)
             return 2
-    work = os.path.abspath(os.path.join(a.build, "altirra_compare" + ("_xl" if a.xl else "") + ("_xex" if a.xex else "") + ("_smc" if a.smc else "")))
+    work = os.path.abspath(os.path.join(a.build, "altirra_compare" + ("_xl" if a.xl else "") + ("_xex" if a.xex else "") + ("_smc" if a.smc else "") + ("_xegs" if a.xegs else "") + ("_disk" if a.disk else "") + ("_pal" if a.pal else "")))
     os.makedirs(work, exist_ok=True)
 
     fails = 0
-    titles = (XEX_SMC_XL if a.xl else XEX_SMC_800) if a.smc else XEX_REFERENCE if a.xex else REFERENCE
-    for name, fname in titles:
+    titles = (PAL_V05 if a.pal else DISK_V05 if a.disk else XEGS_V05 if a.xegs else (XEX_SMC_XL if a.xl else XEX_SMC_800) if a.smc
+              else XEX_REFERENCE if a.xex else REFERENCE)
+    for entry in titles:
+        name, fname = entry[0], entry[1]
+        xe = len(entry) > 2 and entry[2] == "130xe"
         if a.only and a.only != name:
             continue
         cart = os.path.abspath(os.path.join(a.roms, fname))
         if not os.path.isfile(cart):
             print("%s: image not found, skipped" % name)
             continue
-        mapper = 0 if a.xex else MAPPER.get(os.path.getsize(cart))
+        mapper = 0 if a.xex or a.disk else cart_type(cart) if a.xegs else MAPPER.get(os.path.getsize(cart))
         if mapper is None:
             print("%s: cartridge size %d not supported, skipped" % (name, os.path.getsize(cart)))
             continue
@@ -199,14 +259,15 @@ def main(argv):
                 fails += 1
                 continue
             xex = (cart, table)
-        err = run_altirra(exe, cart, mapper, rec, alt_out, rnd_log, a.frames + 1, a.timeout, a.xl, xex)
+        err = run_altirra(exe, cart, mapper, rec, alt_out, rnd_log, a.frames + 1, a.timeout, a.xl, xex, a.disk, xe, a.pal)
         if err:
             print("%s: Altirra run failed: %s" % (name, err))
             fails += 1
             continue
-        p = subprocess.run([sp_rows, "--os", kernel, "--xex" if a.xex else "--cart", cart, "--rec", rec,
-                            "--frames", str(a.frames),
-                            "--out", core_out, "--rnd-feed", rnd_log] + (["--xl"] if a.xl else []),
+        p = subprocess.run([sp_rows, "--os", kernel, "--xex" if a.xex else "--atr" if a.disk else "--cart", cart,
+                            "--rec", rec, "--frames", str(a.frames),
+                            "--out", core_out, "--rnd-feed", rnd_log] + (["--xl"] if a.xl else [])
+                           + (["--xe"] if xe else []) + (["--pal"] if a.pal else []),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if p.returncode != 0:
             print("%s: sp_rows failed: %s" % (name, p.stdout.strip()))

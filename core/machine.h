@@ -49,10 +49,12 @@ typedef struct sally_machine {
     size_t os_len;
     uint8_t basic[SALLY_BASIC_LEN];
     size_t basic_len;           /* XL: 0 (no BASIC) or SALLY_BASIC_LEN */
-    uint8_t cart[16384];
+    uint8_t cart[SALLY_XEGS_MAX_LEN];
     size_t cart_len;
+    unsigned cart_type;         /* 0: standard 8K or 16K, else the CART type (sally_machine_cfg) */
     int pal;
     int xl;                     /* 0: 800 48K, 1: XL/XE 64K (FR-25b) */
+    int xe;                     /* 1: 130XE, 64K of extended memory (FR-25c) */
     sally_cpu_fn reset_fn;      /* the CPU reset of the XL Reset key */
 } sally_machine;
 
@@ -63,12 +65,38 @@ typedef struct sally_machine {
 int sally_machine_power_on(sally_machine *m, const uint8_t *os, size_t os_len, const uint8_t *cart,
                            size_t cart_len, int pal, sally_cpu_fn reset_fn);
 
-/* Runs CPU steps until the end of the current frame. */
 /* The XL/XE 64K machine (FR-25b): os has SALLY_OS_XL_LEN bytes, basic is
  * NULL or SALLY_BASIC_LEN bytes. */
 int sally_machine_power_on_xl(sally_machine *m, const uint8_t *os, size_t os_len, const uint8_t *basic,
                               size_t basic_len, const uint8_t *cart, size_t cart_len, int pal, sally_cpu_fn reset_fn);
 
+/* All machine choices in one struct (v0.5). cart_type 0: a standard
+ * cartridge of cart_len 0, 8192 or 16384. cart_type 12, 13, 14: an XEGS
+ * cartridge of 32K, 64K or 128K; 33, 34, 35: the switchable XEGS
+ * cartridges of the same sizes (CART types, FR-12). xe 1: the 130XE
+ * (needs xl 1). */
+typedef struct sally_machine_cfg {
+    const uint8_t *os;
+    size_t os_len;
+    const uint8_t *basic;
+    size_t basic_len;
+    const uint8_t *cart;
+    size_t cart_len;
+    unsigned cart_type;
+    int pal;
+    int xl;
+    int xe;
+} sally_machine_cfg;
+
+/* Power-on from a configuration. Returns 0, or -1 if a choice or an image
+ * size is not correct. */
+int sally_machine_power_on_cfg(sally_machine *m, const sally_machine_cfg *cfg, sally_cpu_fn reset_fn);
+
+/* The cartridge length of an XEGS CART type, or 0 if the type is not an
+ * XEGS type of FR-12. *switchable gets 1 for types 33 to 35. */
+size_t sally_xegs_len(unsigned cart_type, int *switchable);
+
+/* Runs CPU steps until the end of the current frame. */
 void sally_machine_run_frame(sally_machine *m, sally_cpu_fn step_fn);
 
 /* Sets the joystick, trigger and console inputs from the current cycle. */

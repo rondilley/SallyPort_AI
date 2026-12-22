@@ -62,6 +62,7 @@ static uint64_t layout(void)
     LAY(h, offsetof(sally_bus, page_version));
     LAY(h, offsetof(sally_bus, repoll_at));
     LAY(h, offsetof(sally_bus, xl_cart_len));
+    LAY(h, offsetof(sally_bus, xram));
     LAY(h, sizeof(sally_antic));
     LAY(h, offsetof(sally_antic, pat));
     LAY(h, offsetof(sally_antic, video));
@@ -108,6 +109,8 @@ static uint64_t os_hash(const sally_machine *m)
     uint64_t h = fnv(FNV_INIT, m->os, m->os_len <= sizeof m->os ? m->os_len : sizeof m->os);
     h = fnv(h, m->basic, m->basic_len <= sizeof m->basic ? m->basic_len : sizeof m->basic);
     LAY(h, m->xl);
+    LAY(h, m->xe);
+    LAY(h, m->cart_type);
     return h;
 }
 
@@ -166,6 +169,7 @@ size_t sally_state_save(const sally_machine *m, uint8_t *buf, size_t cap)
             ZERO(d, sally_bus, xl_os);
             ZERO(d, sally_bus, xl_basic);
             ZERO(d, sally_bus, xl_cart);
+            ZERO(d, sally_bus, cart_img);
             break;
         case B_ANTC:
             memcpy(d, &m->antic, sizeof m->antic);
@@ -252,15 +256,22 @@ static int check(const sally_machine *m, const uint8_t *buf, size_t len, const u
             return fail(err, "snapshot is for a different video standard");
     }
     {
-        uint8_t kind[256], xl;
+        uint8_t kind[256], xl, xe, banks, bank, off;
         size_t cart_len;
         FIELD(kind, blk[B_BUS], sally_bus, page_kind);
         FIELD(xl, blk[B_BUS], sally_bus, xl);
+        FIELD(xe, blk[B_BUS], sally_bus, xe);
         FIELD(cart_len, blk[B_BUS], sally_bus, xl_cart_len);
-        if (xl != m->bus.xl || (xl && cart_len != m->bus.xl_cart_len))
+        FIELD(banks, blk[B_BUS], sally_bus, cart_banks);
+        FIELD(bank, blk[B_BUS], sally_bus, cart_bank);
+        FIELD(off, blk[B_BUS], sally_bus, cart_off);
+        if (xl != m->bus.xl || xe != m->bus.xe || (xl && cart_len != m->bus.xl_cart_len))
             return fail(err, "snapshot machine type does not agree with the machine");
-        /* The 800 map is fixed. The XL map comes from port B after the load. */
-        if (!xl && memcmp(kind, m->bus.page_kind, sizeof kind) != 0)
+        if (banks != m->bus.cart_banks || (banks && bank >= banks) || off > 1u || (off && !m->bus.cart_switchable))
+            return fail(err, "snapshot cartridge bank does not agree with the cartridge");
+        /* The 800 map is fixed, except the XEGS window. The XL map comes
+         * from port B after the load. */
+        if (!xl && !banks && memcmp(kind, m->bus.page_kind, sizeof kind) != 0)
             return fail(err, "snapshot memory map does not agree with the machine");
     }
     {
@@ -315,6 +326,7 @@ int sally_state_load(sally_machine *m, const uint8_t *buf, size_t len, const cha
         sally_bus_clock_fn clock = m->bus.clock;
         void *clock_ctx = m->bus.clock_ctx;
         const uint8_t *xl_os = m->bus.xl_os, *xl_basic = m->bus.xl_basic, *xl_cart = m->bus.xl_cart;
+        const uint8_t *cart_img = m->bus.cart_img;
         uint8_t unmapped_ff = m->bus.unmapped_ff; /* a property of the machine model */
         /* The (void *) casts stop MSVC C4090: the elements are pointers to
            const bytes, not const pointers. */
@@ -333,8 +345,13 @@ int sally_state_load(sally_machine *m, const uint8_t *buf, size_t len, const cha
         m->bus.xl_os = xl_os;
         m->bus.xl_basic = xl_basic;
         m->bus.xl_cart = xl_cart;
+        m->bus.cart_img = cart_img;
         m->bus.unmapped_ff = unmapped_ff;
-        if (m->bus.xl)
+        if (m->bus.cart_banks)
+            /* Maps the saved bank again: the page table of the snapshot
+             * has no pointers. */
+            sally_bus_cart_write(&m->bus, (uint8_t)(m->bus.cart_bank | (m->bus.cart_off ? 0x80u : 0u)));
+        else if (m->bus.xl)
             sally_bus_set_portb(&m->bus, m->bus.portb);
     }
     {

@@ -38,6 +38,7 @@
 #include "rec.h"
 #include "report.h"
 #include "sp_gen.h"
+#include "sp_sio.h"
 #include "sp_input.h"
 #include "sp_platform.h"
 #include "state.h"
@@ -69,13 +70,27 @@ static void clear_logs(void)
 int sp_rt_power_on(sally_machine *m)
 {
     unsigned i;
-    const uint8_t *cd = sp_gen_cart_len ? sp_gen_cart : NULL;
-    if ((sp_gen_xl ? sally_machine_power_on_xl(m, sp_gen_os, sp_gen_os_len, NULL, 0, cd, sp_gen_cart_len, sp_gen_pal,
-                                               native_reset)
-                   : sally_machine_power_on(m, sp_gen_os, sp_gen_os_len, cd, sp_gen_cart_len, sp_gen_pal,
-                                            native_reset)) != 0)
+    sally_machine_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.os = sp_gen_os;
+    cfg.os_len = sp_gen_os_len;
+    cfg.cart = sp_gen_cart_len ? sp_gen_cart : NULL;
+    cfg.cart_len = sp_gen_cart_len;
+    cfg.cart_type = sp_gen_cart_type;
+    cfg.pal = sp_gen_pal;
+    cfg.xl = sp_gen_xl;
+    cfg.xe = sp_gen_xe;
+    if (sally_machine_power_on_cfg(m, &cfg, native_reset) != 0)
         return -1;
     sp_xex_start(&sp_xex_state, sp_gen_xex, sp_gen_xex_seg, sp_gen_xex_nseg);
+    {
+        /* The port tool parsed the same bytes; a parse error here is a
+         * defect, not an image error. */
+        static sally_atr disk;
+        if (sp_gen_disk_len != 0 && sally_atr_parse(sp_gen_disk, sp_gen_disk_len, &disk) != SALLY_MEDIA_OK)
+            return -1;
+        sp_sio_start(&sp_sio_state, sp_gen_disk_len != 0 ? &disk : NULL);
+    }
     sally_reglog_init(&reglog, reglog_store, sizeof reglog_store / sizeof reglog_store[0]);
     for (i = 0; i < 4; i++) {
         chan_log[i].steps = chan_store[i];
@@ -355,6 +370,8 @@ static int verify(sally_machine *m, unsigned long frames, const char *resume)
         for (r = 0; r < SALLY_FB_H; r++)
             hf = fnv(hf, &m->gtia.fb[r][COL_FIRST], COL_LAST - COL_FIRST + 1u);
         hr = fnv(FNV_INIT, m->bus.ram, top);
+        if (sp_gen_xe)
+            hr = fnv(hr, m->bus.xram, sizeof m->bus.xram); /* the tool's ram_hash */
         all = fnv(all, &hf, sizeof hf);
         all = fnv(all, &hr, sizeof hr);
     }

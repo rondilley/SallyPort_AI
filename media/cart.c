@@ -1,5 +1,6 @@
 /*
  * cart.c - cartridge images: the CART file and raw 8K and 16K dumps.
+ * CART types: refer to media.h.
  *
  * CART file: bytes 0-3 "CART", bytes 4-7 the type (big-endian), bytes 8-11
  * the checksum (big-endian sum of the data bytes), bytes 12-15 not used,
@@ -12,6 +13,27 @@
 static uint32_t be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+size_t sally_cart_type_len(unsigned type)
+{
+    switch (type) {
+    case SALLY_CART_STD8:
+        return 8192u;
+    case SALLY_CART_STD16:
+        return 16384u;
+    case SALLY_CART_XEGS32:
+    case SALLY_CART_SWXEGS32:
+        return 32768u;
+    case SALLY_CART_XEGS64:
+    case SALLY_CART_SWXEGS64:
+        return 65536u;
+    case SALLY_CART_XEGS128:
+    case SALLY_CART_SWXEGS128:
+        return 131072u;
+    default:
+        return 0;
+    }
 }
 
 sally_media_err sally_cart_parse(const uint8_t *img, size_t n, sally_cart *out)
@@ -32,11 +54,8 @@ sally_media_err sally_cart_parse(const uint8_t *img, size_t n, sally_cart *out)
         if (n < 16)
             return SALLY_MEDIA_EHEADER;
         t = be32(img + 4);
-        if (t == SALLY_CART_STD8)
-            len = 8192;
-        else if (t == SALLY_CART_STD16)
-            len = 16384;
-        else
+        len = t <= 0xFFFFu ? sally_cart_type_len((unsigned)t) : 0;
+        if (len == 0)
             return SALLY_MEDIA_ETYPE;
         if (n - 16 != len)
             return SALLY_MEDIA_EHEADER;
@@ -78,7 +97,7 @@ const char *sally_media_error(sally_media_err e)
     case SALLY_MEDIA_EHEADER:
         return "the CART header is too short, or the data length does not agree with the type";
     case SALLY_MEDIA_ETYPE:
-        return "the CART type is not supported (v0.1: standard 8K and 16K only)";
+        return "the CART type is not supported (standard 8K and 16K, XEGS types 12, 13, 14, 33, 34, 35)";
     case SALLY_MEDIA_ECHECKSUM:
         return "the CART checksum does not agree with the data";
     case SALLY_MEDIA_EOPEN:
@@ -93,6 +112,9 @@ const char *sally_media_error(sally_media_err e)
         return "the XEX file has too many segments";
     case SALLY_MEDIA_EREPORT:
         return "the file is not a correct SallyPort missed-code report";
+    case SALLY_MEDIA_EATR:
+        return "the ATR image is not correct: bad header, more than 65535 sectors, or a sector size that is not "
+               "128 or 256";
     }
     return "unknown error";
 }

@@ -8,9 +8,9 @@
  * Links libatari800 (GPL-2.0-or-later). This file lives in harness/, which
  * never links into a SallyPort output (AR-06, OPR-05).
  *
- * Usage: sp_oracle --os FILE (--cart FILE | --xex FILE) --frames N [--rec FILE]
- *                  [--seed N] [--ram 0|1] [--dump DIR] [--strict]
- *                  [--quiet] [--verbose] [--trace]
+ * Usage: sp_oracle --os FILE (--cart FILE | --xex FILE | --atr FILE) --frames N
+ *                  [--rec FILE] [--seed N] [--ram 0|1] [--dump DIR] [--xl] [--xe]
+ *                  [--pal] [--strict] [--quiet] [--verbose] [--trace]
  *
  * Exit code: 0 if all frames and RAM agree, 3 if not, 1 or 2 on an error.
  *
@@ -30,6 +30,19 @@
  * back the 2 cycles of the ESC opcode, so that the trap has no cycles, as
  * in the core. Known difference: the 2 bytes of the INIT return address on
  * the stack (RAM only).
+ *
+ * v0.5 modes (S8): --cart with a CART type of the XEGS (FR-12, with --xl),
+ * --xe for the 130XE (FR-25c, atari800 -xe, 128K), --pal (atari800 -pal),
+ * and --atr for a disk title (FR-13a). With --atr, the core boots the disk
+ * through the SIO service of the ports (runtime/sp_sio.c). atari800 mounts
+ * the disk read-only (as the ports) and uses its SIO patch (src/sio.c
+ * SIO_Handler, an ESC instruction at SIOV $E459, then RTS). The harness
+ * takes back the 2 cycles of the ESC opcode (__wrap_SIO_Handler), as for
+ * the XEX trap. Known differences of the atari800 SIO patch: it writes
+ * CDEVIC, CCOMND, CAUX1 and CAUX2 ($023A-$023D), and its status command
+ * gives the bytes $10 (or more flags), $FF, $01, $00 (src/sio.c
+ * SIO_DriveStatus). The ports give the drive state of Altirra (TC-03 with
+ * Altirra, ARCHITECTURE section 7).
  *
  * RANDOM start point: atari800 sets its RANDOM counter from the host
  * clock. The harness sets it to the seed (default 0), so that each run
@@ -83,8 +96,59 @@ extern UBYTE MEMORY_attrib[65536];
 extern UBYTE CPU_regS;
 static uint8_t os[SALLY_OS_XL_LEN];
 static int xl; /* --xl: the XL/XE 64K model, AltirraOS XL, no BASIC (FR-25b) */
+static int xe, pal, use_atr; /* --xe, --pal, --atr (v0.5) */
+static sally_atr disk;
+
+/* atari800 7.2.1 src/esc.h and src/sio.h (not in libatari800.h): the SIO
+ * patch (--atr). */
+extern int ESC_enable_sio_patch;
+void ESC_UpdatePatches(void);
+int SIO_Mount(int diskno, const char *filename, int b_open_readonly);
+void __real_SIO_Handler(void);
+void __wrap_SIO_Handler(void);
+
+/* The atari800 SIO patch runs at an ESC instruction (2 cycles) at SIOV; the
+ * SIO service of the ports takes no cycles before its RTS. When the patch
+ * stays at SIOV (the sector 1 delay of src/sio.c), the ESC runs again and
+ * the time must go on, so the cycles stay. */
+#ifdef SP_A8_TRACE
+static int tr_siolog;
+#endif
+void __wrap_SIO_Handler(void)
+{
+#ifdef SP_A8_TRACE
+    unsigned sec = MEMORY_mem[0x30A] | (MEMORY_mem[0x30B] << 8), buf = MEMORY_mem[0x304] | (MEMORY_mem[0x305] << 8);
+    unsigned cmd = MEMORY_mem[0x302];
+#endif
+    __real_SIO_Handler();
+#ifdef SP_A8_TRACE
+    if (tr_siolog && CPU_regPC != 0xE459u)
+        printf("sio oracle: cmd %02X sector %u buffer $%04X status %02X, bytes 0 %02X 6E %02X 7F %02X\n", cmd, sec, buf,
+               MEMORY_mem[0x303], MEMORY_mem[buf & 0xFFFFu], MEMORY_mem[(buf + 0x6Eu) & 0xFFFFu],
+               MEMORY_mem[(buf + 0x7Fu) & 0xFFFFu]);
+#endif
+    if (CPU_regPC != 0xE459u)
+        ANTIC_xpos -= 2;
+}
+
+/* The byte that the CPU sees in core RAM: on the 130XE, the extended bank
+ * of port B at $4000-$7FFF (core/bus.c). atari800 copies the bank into its
+ * main memory. */
+static uint8_t core_ram(unsigned a)
+{
+    if (m.bus.xe && a >= 0x4000u && a < 0x8000u && m.bus.page_kind[a >> 8] == SALLY_PAGE_XRAM)
+        return m.bus.xram[(((unsigned)m.bus.portb >> 2) & 3u) * 16384u + (a & 0x3FFFu)];
+    return m.bus.ram[a];
+}
 
 #define SP_RQ 65536u
+#ifdef SP_A8_TRACE
+static long tr_gt_frame = -1;
+static uint32_t tr_core_frame, tr_orc_frame;
+static unsigned tr_gt_l0 = 150u, tr_gt_l1 = 164u;
+static long tr_watch = -1;
+static uint8_t tr_watch_v;
+#endif
 static uint8_t rq[SP_RQ];
 static unsigned rq_head, rq_tail;
 static unsigned long rq_empty; /* core reads with no oracle value */
@@ -132,9 +196,17 @@ static uint8_t rnd_read(void *ctx, sally_bus *b, uint16_t addr)
     return v;
 }
 
+#ifdef SP_A8_TRACE
+static long tr_pk_frame = -1;
+#endif
 static void rnd_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
 {
     (void)ctx;
+#ifdef SP_A8_TRACE
+    if (tr_pk_frame >= 0 && m.gtia.frames >= (uint64_t)tr_pk_frame && ((addr & 15u) == 0x0Eu || (addr & 15u) == 0x09u || (addr & 15u) == 0x08u || (addr & 15u) == 0x0Fu || (addr & 15u) == 0x00u || (addr & 15u) == 0x02u || (addr & 15u) == 0x06u))
+        printf("pokey core: write $D2%02X = %02X at line %u x %u pc %04X\n", addr & 0x0Fu, value, m.antic.y, m.antic.x,
+               m.cpu.pc);
+#endif
     core_pokey.write(core_pokey.ctx, b, addr, value);
 }
 
@@ -164,6 +236,11 @@ static uint8_t gtia_read(void *ctx, sally_bus *b, uint16_t addr)
 static void gtia_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
 {
     (void)ctx;
+#ifdef SP_A8_TRACE
+    if (tr_gt_frame >= 0 && tr_core_frame == (uint32_t)tr_gt_frame && m.antic.y >= tr_gt_l0 && m.antic.y <= tr_gt_l1)
+        printf("gtia core: write $D0%02X = %02X at line %u x %u pc %04X\n", addr & 0x1Fu, value, m.antic.y, m.antic.x,
+               m.cpu.pc);
+#endif
     core_gtia.write(core_gtia.ctx, b, addr, value);
 }
 
@@ -281,6 +358,261 @@ static void o_trap(void)
     CPU_regPC = o_run_set ? o_word(0x2E0u) : xi.seg[0].start;
 }
 
+#ifdef SP_A8_TRACE
+/* ---- Instruction compare (sp_oracle_trace, diagnosis only) ----
+ * atari800 7.2.1 with MONITOR_BREAK records the PC and the beam position
+ * before each instruction (src/cpu.c, CPU_remember_PC); the trace build has
+ * CPU_REMEMBER_PC_STEPS 4194304. The core records the same data in
+ * tr_step. The harness compares the two instruction streams and reports
+ * the first PC that is different, with the instructions before it. With
+ * SP_TR_LIMIT=N it also reports the first instruction where the beam
+ * offset between the two is more than N cycles (a change of timing with the
+ * same instructions), for 4 instructions or more. In a line with display
+ * DMA, atari800 gives the position in its own CPU cycle units (src/cpu.c),
+ * thus the offset changes by some cycles in each line. atari800 adds the
+ * WSYNC wait to the store instruction, and the core adds it to the next
+ * instruction (the RDY wait), thus the offset is large for 1 instruction.
+ * atari800 records no entry for an interrupt sequence, so the core does
+ * not record one. The atari800 SIO patch runs an ESC at $E459 and then the
+ * RTS at $E45B; the core runs the RTS as the step at $E459, so the harness
+ * removes the atari800 entry at $E45B. */
+#define TR_RING 4194304u
+extern UWORD CPU_remember_PC[];
+extern int CPU_remember_xpos[];
+extern unsigned int CPU_remember_PC_curpos;
+typedef struct tr_ent {
+    uint16_t pc, y, x;
+    uint32_t frame;
+} tr_ent;
+#define TR_Q (1u << 21)
+#define TR_HIST 24u
+static tr_ent tq_o[TR_Q], tq_c[TR_Q], th_o[TR_HIST], th_c[TR_HIST];
+static unsigned to_h, to_t, tc_h, tc_t, tr_rd, th_n;
+static uint16_t tr_prev_o;
+static unsigned long long tr_idx;
+static int tr_stop;
+static long tr_limit = -1;
+static int tr_linemode;
+static int tr_resync, tr_resync_log, tr_final;
+#define TR_WIN 3000u
+static long tr_pclog_frame = -1;
+static unsigned tr_pclog_pc;
+static long tr_antic_frame = -1;
+static unsigned tr_antic_l0 = 245u, tr_antic_l1 = 249u;
+static long tr_show_frame = -1;
+static long tr_vbl_left, tr_vbl_d = 0x7FFFFFFF;
+static unsigned tr_show_l0, tr_show_l1;
+static uint64_t tr_cyc0;
+static unsigned tr_over;
+
+/* VCOUNT log (SP_TR_VCOUNT=frame): each VCOUNT read of the CPUs in one
+ * frame, with its value and the beam position. */
+extern int ANTIC_ypos;
+static long tr_vc_frame = -1;
+UBYTE __real_ANTIC_GetByte(UWORD addr, int no_side_effects);
+UBYTE __wrap_ANTIC_GetByte(UWORD addr, int no_side_effects);
+UBYTE __wrap_ANTIC_GetByte(UWORD addr, int no_side_effects)
+{
+    UBYTE v = __real_ANTIC_GetByte(addr, no_side_effects);
+    if (tr_vc_frame >= 0 && tr_orc_frame == (uint32_t)tr_vc_frame && (addr & 0x0Fu) == 0x0Bu && !no_side_effects)
+        printf("vcount oracle: pc %04X line %d xpos %d value %02X\n", CPU_regPC, ANTIC_ypos, ANTIC_xpos, v);
+    return v;
+}
+
+static sally_io_dev tr_core_antic;
+static uint8_t tr_antic_read(void *ctx, sally_bus *b, uint16_t addr)
+{
+    uint8_t v = tr_core_antic.read(tr_core_antic.ctx, b, addr);
+    (void)ctx;
+    if (tr_vc_frame >= 0 && tr_core_frame == (uint32_t)tr_vc_frame && (addr & 0x0Fu) == 0x0Bu)
+        printf("vcount core:   pc %04X line %u x %u value %02X\n", m.cpu.pc, m.antic.y, m.antic.x, v);
+    return v;
+}
+static void tr_antic_write(void *ctx, sally_bus *b, uint16_t addr, uint8_t value)
+{
+    (void)ctx;
+    tr_core_antic.write(tr_core_antic.ctx, b, addr, value);
+}
+
+static void tr_pull_oracle(void)
+{
+    while (tr_rd != CPU_remember_PC_curpos) {
+        tr_ent e;
+        int v = CPU_remember_xpos[tr_rd];
+        e.pc = CPU_remember_PC[tr_rd];
+        e.y = (uint16_t)((unsigned)v >> 8);
+        e.x = (uint16_t)(v & 0xFF);
+        e.frame = tr_orc_frame;
+        tr_rd = (tr_rd + 1u) % TR_RING;
+        if (use_atr && e.pc == 0xE45Bu && tr_prev_o == 0xE459u) {
+            tr_prev_o = e.pc;
+            continue;
+        }
+        tr_prev_o = e.pc;
+        if (tr_pclog_frame >= 0 && (tr_pclog_frame == 9999 || e.frame == (uint32_t)tr_pclog_frame) && e.pc == tr_pclog_pc)
+            printf("pclog oracle: pc %04X line %u x %u frame %u\n", e.pc, e.y, e.x, (unsigned)e.frame);
+        if (to_h - to_t < TR_Q)
+            tq_o[to_h++ % TR_Q] = e;
+    }
+}
+
+static void tr_step(sally_cpu *c, sally_bus *b)
+{
+    tr_ent e;
+    uint8_t s0 = c->s;
+    int halted = c->halted;
+    e.pc = c->pc;
+    e.y = (uint16_t)m.antic.y;
+    e.x = (uint16_t)m.antic.x;
+    e.frame = tr_core_frame;
+    if (tr_gt_frame >= 0 && tr_core_frame == (uint32_t)tr_gt_frame && (c->pc == 0xA608u || c->pc == 0xA60Eu) &&
+        e.y >= 158u && e.y <= 163u)
+        printf("pm write core: $%04X = %02X at line %u x %u (instruction start)\n",
+               (unsigned)((c->pc == 0xA608u ? 0x1400u : 0x1500u) + c->x), c->a, e.y, e.x);
+    sp_xex_step(c, b);
+    if (tr_siolog && e.pc == 0xE459u && m.cpu.pc != 0xE459u && sp_sio_state.active) {
+        unsigned sec = m.bus.ram[0x30A] | (m.bus.ram[0x30B] << 8), buf = m.bus.ram[0x304] | (m.bus.ram[0x305] << 8);
+        printf("sio core:   cmd %02X sector %u buffer $%04X status %02X, bytes 0 %02X 6E %02X 7F %02X\n",
+               m.bus.ram[0x302], sec, buf, m.bus.ram[0x303], m.bus.ram[buf & 0xFFFFu],
+               m.bus.ram[(buf + 0x6Eu) & 0xFFFFu], m.bus.ram[(buf + 0x7Fu) & 0xFFFFu]);
+    }
+    if (tr_watch >= 0 && m.bus.ram[tr_watch] != tr_watch_v) {
+        printf("watch core: $%04lX %02X -> %02X by pc %04X (a %02X x %02X y %02X) frame %u line %u x %u, end line %u x "
+               "%u\n",
+               tr_watch, tr_watch_v, m.bus.ram[tr_watch], e.pc, c->a, c->x, c->y, (unsigned)tr_core_frame, e.y, e.x,
+               m.antic.y, m.antic.x);
+        tr_watch_v = m.bus.ram[tr_watch];
+    }
+    if (tr_antic_frame >= 0 && tr_core_frame == (uint32_t)tr_antic_frame && e.y >= tr_antic_l0 && e.y <= tr_antic_l1 &&
+        e.x < 12u)
+        printf("antic scan: line %u x %u dlist %04X scan %04X chbase %04X\n", e.y, e.x, m.antic.dlist,
+               (unsigned)(m.antic.scan_base | m.antic.scan_off), m.antic.char_base128);
+    if (tr_antic_frame >= 0 && tr_core_frame == (uint32_t)tr_antic_frame && e.y >= tr_antic_l0 && e.y <= tr_antic_l1)
+        printf("antic: line %u x %u pc %04X cycles %u ir %02X row %u/%u pf_active %u dl_active %u dmactl %02X\n", e.y,
+               e.x, e.pc, (unsigned)(b->cycle - tr_cyc0), m.antic.ir, m.antic.row, m.antic.row_count,
+               m.antic.pf_active, m.antic.dl_active, m.antic.dmactl);
+    tr_cyc0 = b->cycle;
+    if (halted)
+        return;
+    if ((uint8_t)(s0 - c->s) == 3u && c->op != 0x00u) {
+        if (tr_show_frame >= 0 && tr_core_frame == (uint32_t)tr_show_frame)
+            printf("core interrupt: line %u x %u to pc %04X, irq sources %02X, nmist %02X\n", e.y, e.x, c->pc,
+                   (unsigned)b->irq_src, m.antic.nmist);
+        return; /* an interrupt sequence: no instruction */
+    }
+    if (tr_pclog_frame >= 0 && (tr_pclog_frame == 9999 || e.frame == (uint32_t)tr_pclog_frame) && e.pc == tr_pclog_pc)
+        printf("pclog core:   pc %04X line %u x %u frame %u\n", e.pc, e.y, e.x, (unsigned)e.frame);
+    if (tc_h - tc_t < TR_Q)
+        tq_c[tc_h++ % TR_Q] = e;
+}
+
+static void tr_show(const char *what, const tr_ent *e, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        printf("  %s frame %u pc %04X line %u x %u\n", what, (unsigned)e[i].frame, e[i].pc, e[i].y, e[i].x);
+}
+
+static void tr_compare(void)
+{
+    unsigned lines = pal ? 312u : 262u;
+    long period = (long)lines * 114L;
+    while (!tr_stop && to_t != to_h && tc_t != tc_h) {
+        tr_ent o = tq_o[to_t++ % TR_Q], c = tq_c[tc_t++ % TR_Q];
+        long d = ((long)o.y * 114L + o.x) - ((long)c.y * 114L + c.x);
+        d %= period;
+        if (d > period / 2)
+            d -= period;
+        if (d < -period / 2)
+            d += period;
+        if ((tr_limit >= 0 && (d > tr_limit || d < -tr_limit)) || (tr_linemode && o.y != c.y && o.pc == c.pc))
+            tr_over++;
+        else
+            tr_over = 0;
+        if ((o.pc != c.pc && !tr_resync) || tr_over >= (tr_linemode ? 6u : 4u)) {
+            unsigned k, n = th_n < TR_HIST ? th_n : TR_HIST;
+            tr_ent ho[TR_HIST], hc[TR_HIST], no[8], nc[8];
+            if (o.pc != c.pc)
+                printf("trace: first instruction difference at instruction %llu: core pc %04X, oracle pc %04X\n",
+                       tr_idx, c.pc, o.pc);
+            else
+                printf("trace: beam offset %ld cycles (more than %ld) at instruction %llu, pc %04X\n", d, tr_limit,
+                       tr_idx, c.pc);
+            for (k = 0; k < n; k++) {
+                ho[k] = th_o[(th_n - n + k) % TR_HIST];
+                hc[k] = th_c[(th_n - n + k) % TR_HIST];
+            }
+            printf(" the %u instructions before it (oracle, then core):\n", n);
+            tr_show("oracle", ho, (int)n);
+            tr_show("core  ", hc, (int)n);
+            no[0] = o;
+            nc[0] = c;
+            for (k = 1; k < 8 && to_t != to_h && tc_t != tc_h; k++) {
+                no[k] = tq_o[to_t++ % TR_Q];
+                nc[k] = tq_c[tc_t++ % TR_Q];
+            }
+            printf(" from the difference:\n");
+            tr_show("oracle", no, (int)k);
+            tr_show("core  ", nc, (int)k);
+            tr_stop = 1;
+            return;
+        }
+        if (o.pc != c.pc && tr_resync) {
+            /* Find the smallest skip i + j (oracle i, core j, each up to
+             * TR_WIN) after which 16 instructions are the same. */
+            unsigned si, sj, sum, j2, best_i = 0, best_j = 0, found = 0;
+            to_t--;
+            tc_t--;
+            if (to_h - to_t < TR_WIN + 16u || tc_h - tc_t < TR_WIN + 16u) {
+                if (!tr_final)
+                    return; /* wait for more entries */
+            }
+            for (sum = 0; sum <= 2u * TR_WIN && !found; sum++)
+                for (si = (sum > TR_WIN ? sum - TR_WIN : 0); si <= sum && si <= TR_WIN && !found; si++) {
+                    sj = sum - si;
+                    if (to_t + si + 16u > to_h || tc_t + sj + 16u > tc_h)
+                        continue;
+                    for (j2 = 0; j2 < 16u; j2++)
+                        if (tq_o[(to_t + si + j2) % TR_Q].pc != tq_c[(tc_t + sj + j2) % TR_Q].pc)
+                            break;
+                    if (j2 == 16u) {
+                        best_i = si;
+                        best_j = sj;
+                        found = 1;
+                    }
+                }
+            if (!found) {
+                printf("resync: not found at instruction %llu (core pc %04X, oracle pc %04X)\n", tr_idx, c.pc, o.pc);
+                tr_stop = 1;
+                return;
+            }
+            to_t += best_i;
+            tc_t += best_j;
+            if (tr_resync_log)
+                printf("resync: frame %u line %u, core pc %04X, oracle pc %04X: %u oracle and %u core instructions "
+                       "skipped\n",
+                       (unsigned)c.frame, c.y, c.pc, o.pc, best_i, best_j);
+            continue;
+        }
+        if (tr_vbl_left > 0 && (o.y < 8u || o.y >= 248u) && (c.y < 8u || c.y >= 248u) && d != tr_vbl_d) {
+            if (tr_vbl_d != 0x7FFFFFFF) {
+                printf("vbl: offset %ld -> %ld at instruction %llu pc %04X, oracle frame %u line %u x %u, core frame %u "
+                       "line %u x %u\n",
+                       tr_vbl_d, d, tr_idx, c.pc, (unsigned)o.frame, o.y, o.x, (unsigned)c.frame, c.y, c.x);
+                tr_vbl_left--;
+            }
+            tr_vbl_d = d;
+        }
+        if (tr_show_frame >= 0 && c.frame == (uint32_t)tr_show_frame && c.y >= tr_show_l0 && c.y <= tr_show_l1)
+            printf("show: pc %04X  oracle line %u x %u  core line %u x %u  offset %ld\n", c.pc, o.y, o.x, c.y, c.x, d);
+        th_o[th_n % TR_HIST] = o;
+        th_c[th_n % TR_HIST] = c;
+        th_n++;
+        tr_idx++;
+    }
+}
+#endif
+
 static void oracle_frame(unsigned long f, const char *rec_path)
 {
     sally_input in;
@@ -297,17 +629,30 @@ static void oracle_frame(unsigned long f, const char *rec_path)
     oin.select = (UBYTE)((in.consol >> 1) & 1u);
     oin.option = (UBYTE)((in.consol >> 2) & 1u);
     (void)libatari800_next_frame(&oin); /* the boot frames report an error code until the OS writes a display list */
+#ifdef SP_A8_TRACE
+    tr_pull_oracle();
+    tr_orc_frame = (uint32_t)f + 1u;
+#endif
 }
 
 static int core_boot(void)
 {
-    if (xl) {
-        if (sally_machine_power_on_xl(&m, os, SALLY_OS_XL_LEN, NULL, 0, cart.data, cart.len, 0, sp_cpu_reset) != 0)
+    {
+        sally_machine_cfg cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.os = os;
+        cfg.os_len = xl ? SALLY_OS_XL_LEN : SALLY_OS_800_LEN;
+        cfg.cart = cart.len ? cart.data : NULL;
+        cfg.cart_len = cart.len;
+        cfg.cart_type = sally_xegs_len(cart.type, NULL) ? cart.type : 0u;
+        cfg.xl = xl;
+        cfg.xe = xe;
+        cfg.pal = pal;
+        if (sally_machine_power_on_cfg(&m, &cfg, sp_cpu_reset) != 0)
             return -1;
-    } else if (sally_machine_power_on(&m, os, SALLY_OS_800_LEN, cart.data, cart.len, 0, sp_cpu_reset) != 0) {
-        return -1;
     }
     sp_xex_start(&sp_xex_state, xi.data, xi.seg, use_xex ? xi.nseg : 0u);
+    sp_sio_start(&sp_sio_state, use_atr ? &disk : NULL);
     if (compat) {
         sally_io_dev d;
         m.antic.penv = 0x00; /* atari800 power-on PENV */
@@ -376,6 +721,14 @@ int main(int argc, char **argv)
             dump_dir = argv[++i];
         else if (!strcmp(argv[i], "--xl"))
             xl = 1;
+        else if (!strcmp(argv[i], "--xe"))
+            xl = xe = 1;
+        else if (!strcmp(argv[i], "--pal"))
+            pal = 1;
+        else if (!strcmp(argv[i], "--atr") && i + 1 < argc) {
+            cart_path = argv[++i];
+            use_atr = 1;
+        }
         else if (!strcmp(argv[i], "--xex") && i + 1 < argc) {
             cart_path = argv[++i];
             use_xex = 1;
@@ -389,8 +742,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--strict"))
             compat = 0;
         else {
-            fprintf(stderr, "usage: sp_oracle --os FILE (--cart FILE | --xex FILE) --frames N [--rec FILE] [--seed N] "
-                            "[--ram 0|1] [--dump DIR] [--xl] [--quiet]\n");
+            fprintf(stderr, "usage: sp_oracle --os FILE (--cart FILE | --xex FILE | --atr FILE) --frames N [--rec FILE] "
+                            "[--seed N] [--ram 0|1] [--dump DIR] [--xl] [--xe] [--pal] [--quiet]\n");
             return 2;
         }
     }
@@ -406,13 +759,13 @@ int main(int argc, char **argv)
     } else if (sp_load_os(os_path, os)) {
         return 1;
     }
-    if (use_xex ? sp_load_xex(cart_path, &xi) : sp_load_cart(cart_path, &cart))
+    if (use_atr ? sp_load_atr(cart_path, &disk) : use_xex ? sp_load_xex(cart_path, &xi) : sp_load_cart(cart_path, &cart))
         return 1;
     if (rec_path != NULL && sp_rec_load(rec_path, &rec))
         return 1;
     if (sp_oracle_cfg_check())
         return 1;
-    top = sp_ram_top(cart.len);
+    top = sally_xegs_len(cart.type, NULL) ? 0x8000u : sp_ram_top(cart.len);
 
     if (seed < 0)
         return 2;
@@ -420,16 +773,69 @@ int main(int argc, char **argv)
 
     snprintf(type_arg, sizeof type_arg, "%u", cart.type);
     {
-        char *args[] = {SP_ORACLE_ARGS, xl ? "-xl" : "-atari", "-ntsc", "-nobasic", "-nopatchall",
-                        "-cart-type", type_arg, "-cart", (char *)cart_path, NULL};
-        int nargs = SP_ORACLE_NARGS + (use_xex ? 4 : 8);
-        if (use_xex)
-            args[SP_ORACLE_NARGS + 4] = NULL; /* no cartridge, no disk */
+        char *args[] = {SP_ORACLE_ARGS, xe ? "-xe" : xl ? "-xl" : "-atari", pal ? "-pal" : "-ntsc", "-nobasic",
+                        "-nopatchall", "-cart-type", type_arg, "-cart", (char *)cart_path, NULL};
+        int nargs = SP_ORACLE_NARGS + (use_xex || use_atr ? 4 : 8);
+        if (use_xex || use_atr)
+            args[SP_ORACLE_NARGS + 4] = NULL; /* no cartridge; the disk is mounted below */
         if (!libatari800_init(nargs, args)) {
             fprintf(stderr, "libatari800_init failed: %s\n", libatari800_error_message());
             return 1;
         }
     }
+    if (use_atr) {
+        /* -nopatchall keeps the H:, P: and R: patches off; only the SIO
+         * patch goes on (src/esc.c ESC_PatchOS). */
+        if (!SIO_Mount(1, cart_path, 1)) {
+            fprintf(stderr, "atari800 cannot mount the disk image: %s\n", cart_path);
+            return 1;
+        }
+        ESC_enable_sio_patch = 1;
+        ESC_UpdatePatches();
+    }
+#ifdef SP_A8_TRACE
+    tr_rd = CPU_remember_PC_curpos;
+    if (getenv("SP_TR_SHOW")) {
+        unsigned fr = 0, l0 = 0, l1 = 0;
+        if (sscanf(getenv("SP_TR_SHOW"), "%u,%u,%u", &fr, &l0, &l1) == 3) {
+            tr_show_frame = (long)fr;
+            tr_show_l0 = l0;
+            tr_show_l1 = l1;
+        }
+    }
+    tr_resync = getenv("SP_TR_RESYNC") != NULL;
+    tr_siolog = getenv("SP_TR_SIO") != NULL;
+    tr_watch = getenv("SP_TR_WATCH") ? strtol(getenv("SP_TR_WATCH"), NULL, 16) & 0xFFFF : -1;
+    tr_resync_log = tr_resync && getenv("SP_TR_RESYNC")[0] == '2';
+    if (getenv("SP_TR_GTIA")) {
+        unsigned fr = 0, l0 = 150u, l1 = 164u;
+        if (sscanf(getenv("SP_TR_GTIA"), "%u,%u,%u", &fr, &l0, &l1) >= 1) {
+            tr_gt_frame = (long)fr;
+            tr_gt_l0 = l0;
+            tr_gt_l1 = l1;
+        }
+    }
+    tr_pk_frame = getenv("SP_TR_POKEY") ? strtol(getenv("SP_TR_POKEY"), NULL, 10) : -1;
+    if (getenv("SP_TR_PCLOG")) {
+        unsigned fr = 0, pc = 0;
+        if (sscanf(getenv("SP_TR_PCLOG"), "%u,%x", &fr, &pc) == 2) {
+            tr_pclog_frame = (long)fr;
+            tr_pclog_pc = pc;
+        }
+    }
+    tr_vc_frame = getenv("SP_TR_VCOUNT") ? strtol(getenv("SP_TR_VCOUNT"), NULL, 10) : -1;
+    tr_vbl_left = getenv("SP_TR_VBL") ? strtol(getenv("SP_TR_VBL"), NULL, 10) : 0;
+    if (getenv("SP_TR_ANTIC")) {
+        unsigned fr = 0, l0 = 245u, l1 = 249u;
+        if (sscanf(getenv("SP_TR_ANTIC"), "%u,%u,%u", &fr, &l0, &l1) >= 1) {
+            tr_antic_frame = (long)fr;
+            tr_antic_l0 = l0;
+            tr_antic_l1 = l1;
+        }
+    }
+    tr_linemode = getenv("SP_TR_LINES") != NULL;
+    tr_limit = getenv("SP_TR_LIMIT") ? strtol(getenv("SP_TR_LIMIT"), NULL, 10) : -1;
+#endif
     if (use_xex) {
         o_state = SP_XEX_BOOT;
         o_esc_set();
@@ -437,9 +843,23 @@ int main(int argc, char **argv)
     POKEY_SetRandomCounter((ULONG)seed_used);
     if (core_boot() != 0)
         return 1;
+#ifdef SP_A8_TRACE
+    {
+        sally_io_dev d;
+        tr_core_antic = m.bus.io[0xD4u - SALLY_IO_FIRST_PAGE];
+        d.read = tr_antic_read;
+        d.write = tr_antic_write;
+        d.ctx = NULL;
+        if (sally_bus_attach(&m.bus, 0xD4u, d) != 0)
+            return 1;
+    }
+#endif
     if (!quiet)
     {
-        if (use_xex)
+        if (use_atr)
+            printf("ATR, %u sectors of %u bytes, RAM compare $0000-$%04X, seed %ld\n", disk.sectors, disk.sector_size,
+                   top - 1u, seed);
+        else if (use_xex)
             printf("XEX, %u segments, RAM compare $0000-$%04X, seed %ld\n", xi.nseg, top - 1u, seed);
         else
             printf("cart type %u, %u bytes, RAM compare $0000-$%04X, seed %ld\n", cart.type, (unsigned)cart.len,
@@ -463,11 +883,23 @@ int main(int argc, char **argv)
 
         sp_rec_input(rec_path ? &rec : NULL, (uint32_t)f, &in);
         sally_machine_set_input(&m, &in);
+#ifdef SP_A8_TRACE
+        tr_core_frame = (uint32_t)f;
+        sally_machine_run_frame(&m, tr_step);
+        tr_compare();
+#else
         sally_machine_run_frame(&m, sp_xex_step);
+#endif
         if (trace)
             printf("frame %lu core   pc %04X a %02X x %02X y %02X line %u x %u cycles %llu\n", f, m.cpu.pc, m.cpu.a,
                    m.cpu.x, m.cpu.y, m.antic.y, m.antic.x, (unsigned long long)m.bus.cycle);
         ofb = ofb_prev;
+#ifdef SP_A8_TRACE
+        if (getenv("SP_TR_DIFF_FROM") && f == strtoul(getenv("SP_TR_DIFF_FROM"), NULL, 10))
+            reported = 0;
+        if (getenv("SP_TR_DIFF_FROM") && f < strtoul(getenv("SP_TR_DIFF_FROM"), NULL, 10))
+            reported = 1;
+#endif
         for (r = 0; r < SALLY_FB_H; r++)
             for (c = SP_COL_FIRST; c <= SP_COL_LAST; c++)
                 if (m.gtia.fb[r][c] != ofb[r * 384u + c]) {
@@ -489,7 +921,7 @@ int main(int argc, char **argv)
             unsigned a, n = 0, first = 0;
             oram = oram_prev;
             for (a = 0; a < top; a++)
-                if (m.bus.ram[a] != oram[a]) {
+                if (core_ram(a) != oram[a]) {
                     if (n == 0)
                         first = a;
                     n++;
@@ -499,8 +931,8 @@ int main(int argc, char **argv)
                     unsigned k = 0;
                     printf("first RAM difference: frame %lu, %u bytes:", f, n);
                     for (a = first; a < top && k < 16; a++)
-                        if (m.bus.ram[a] != oram[a]) {
-                            printf(" $%04X=%02X/%02X", a, m.bus.ram[a], oram[a]);
+                        if (core_ram(a) != oram[a]) {
+                            printf(" $%04X=%02X/%02X", a, core_ram(a), oram[a]);
                             k++;
                         }
                     printf(" (core/oracle)\n");
@@ -512,6 +944,17 @@ int main(int argc, char **argv)
             }
         }
     }
+#ifdef SP_A8_TRACE
+    if (getenv("SP_TR_MEMDUMP")) {
+        FILE *mf = fopen(getenv("SP_TR_MEMDUMP"), "wb");
+        if (mf) {
+            unsigned a2;
+            for (a2 = 0; a2 < 0x10000u; a2++)
+                fputc(m.bus.ram[a2], mf);
+            fclose(mf);
+        }
+    }
+#endif
     printf("frames %lu, frames that differ %lu (first %lu), frames with RAM that differs %lu (first %lu)\n", frames,
            bad_frames, bad_frames ? first_bad : 0ul, bad_ram, bad_ram ? first_ram : 0ul);
     if (compat)

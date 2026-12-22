@@ -23,6 +23,15 @@ extern const int sp_gen_xl;
 extern const int sp_gen_os_altirra; /* 1: sp_gen_os is the pinned AltirraOS image */
 extern const uint8_t sp_gen_cart[];
 extern const size_t sp_gen_cart_len;
+/* 0: a standard cartridge, else the CART type of an XEGS cartridge
+ * (sally_machine_cfg, FR-12). */
+extern const unsigned sp_gen_cart_type;
+/* 1: the 130XE with 64K of extended memory (FR-25c). */
+extern const int sp_gen_xe;
+/* A disk port (FR-13a): the unchanged ATR file for the SIO service
+ * (FR-31). sp_gen_disk_len 0: no disk. */
+extern const uint8_t sp_gen_disk[];
+extern const size_t sp_gen_disk_len;
 
 /* A XEX port: the unchanged XEX file and its segment table (FR-33). For a
  * cartridge port, sp_gen_xex_nseg is 0 and sp_gen_cart_len is not 0. */

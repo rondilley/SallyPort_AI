@@ -81,7 +81,31 @@ void sp_xex_step(sally_cpu *c, sally_bus *b)
             return;
         }
     }
+    if (!c->halted && sp_sio_at(&sp_sio_state, b, c->pc)) {
+        SP_REPOLL;
+        if (!c->nmi_pend && !c->irq_pend) {
+            /* The SIO service (FR-31), then an RTS at SIOV: the same
+             * steps as run_step of the port tool. */
+            sp_sio_service(&sp_sio_state, c, b);
+            sally_cpu_step_as(c, b, 0x60);
+            return;
+        }
+    }
     sally_cpu_step(c, b);
+}
+
+int sp_load_atr(const char *path, sally_atr *atr)
+{
+    static uint8_t buf[SALLY_QUOTA_ATR];
+    size_t len = 0;
+    sally_media_err e = sally_media_read_file(path, buf, sizeof buf, SALLY_QUOTA_ATR, &len);
+    if (e == SALLY_MEDIA_OK)
+        e = sally_atr_parse(buf, len, atr);
+    if (e != SALLY_MEDIA_OK) {
+        fprintf(stderr, "disk image: %s\n", sally_media_error(e));
+        return -1;
+    }
+    return 0;
 }
 
 int sp_rec_load(const char *path, sp_rec *r)

@@ -83,6 +83,7 @@
 #include "media.h"
 #include "sp_sha256.h"
 #include "sp_xex.h"
+#include "sp_sio.h"
 #include "batch.h"
 #include "batch_tc13.h"
 #include "sp_path.h"
@@ -137,16 +138,21 @@ static void warn(const char *text)
 
 /* The machine model (FR-25b, FR-06): 0 the 800 48K, 1 the XL/XE 64K. */
 static int machine_xl;
+static int machine_xe;      /* 1: the 130XE (FR-25c), with machine_xl */
+static unsigned cart_xegs;  /* the CART type of an XEGS cartridge (FR-12), else 0 */
+static int cart_sw;         /* 1: a switchable XEGS cartridge (types 33 to 35) */
 static char machine_why[96];
-static const char *machine_arg; /* --machine 800|xl, or NULL */
+static const char *machine_arg; /* --machine 800|xl|130xe, or NULL */
 static uint8_t os_img[SALLY_OS_XL_LEN];
 static size_t os_len;
 static char os_sha[65];
 static sally_cart cart;
 static char image_sha[65];
-static uint8_t img_buf[SALLY_QUOTA_CART > SALLY_QUOTA_XEX ? SALLY_QUOTA_CART : SALLY_QUOTA_XEX];
+static uint8_t img_buf[SALLY_QUOTA_ATR]; /* the largest quota (media.h) */
 static size_t img_len;
 static int is_xex;
+static int is_atr;     /* a disk image (FR-13a), with the SIO service (FR-31) */
+static sally_atr atr;
 static sally_xex xex;
 static sp_xex_seg xseg[SALLY_XEX_MAX_SEGS];
 
@@ -185,11 +191,29 @@ static int load_os(const char *path)
 /* Power-on of the selected machine with the image of this port. */
 static int machine_on(sally_machine *mm, int pal, sally_cpu_fn reset_fn)
 {
-    const uint8_t *cd = is_xex ? NULL : cart.data;
-    size_t cl = is_xex ? 0 : cart.len;
-    if (machine_xl)
-        return sally_machine_power_on_xl(mm, os_img, os_len, NULL, 0, cd, cl, pal, reset_fn);
-    return sally_machine_power_on(mm, os_img, os_len, cd, cl, pal, reset_fn);
+    sally_machine_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.os = os_img;
+    cfg.os_len = os_len;
+    cfg.cart = is_xex || is_atr ? NULL : cart.data;
+    cfg.cart_len = is_xex || is_atr ? 0 : cart.len;
+    cfg.cart_type = is_xex || is_atr ? 0 : cart_xegs;
+    cfg.pal = pal;
+    cfg.xl = machine_xl;
+    cfg.xe = machine_xe;
+    return sally_machine_power_on_cfg(mm, &cfg, reset_fn);
+}
+
+static uint64_t fnv(uint64_t h, const void *data, size_t n);
+
+/* The RAM hash of TC-04 (and the executable verify mode): the main RAM up
+ * to top, then on the 130XE the 64K of extended memory. */
+static uint64_t ram_hash(const sally_machine *mm, unsigned top)
+{
+    uint64_t h = fnv(FNV_INIT, mm->bus.ram, top);
+    if (mm->xe)
+        h = fnv(h, mm->bus.xram, sizeof mm->bus.xram);
+    return h;
 }
 
 /* The end of the RAM hash (TC-04 and harness/sp_run): the XL hashes all 64K
@@ -198,7 +222,7 @@ static unsigned ram_top(void)
 {
     if (machine_xl)
         return 0x10000u;
-    return is_xex ? 0xC000u : cart.len == 16384u ? 0x8000u : 0xA000u;
+    return is_xex || is_atr ? 0xC000u : cart.len == 16384u ? 0x8000u : 0xA000u;
 }
 
 static int xl_bank_page(unsigned p);
@@ -223,12 +247,13 @@ static int xl_bank_page(unsigned p)
     return machine_xl && ((p >= 0x50u && p <= 0x57u) || (p >= 0xC0u && p <= 0xCFu) || p >= 0xD8u);
 }
 
-/* The byte of the ROM side of an XL bank page. */
-static uint8_t xl_rom_byte(unsigned a)
+/* XEGS pages (FR-12): $8000-$9FFF, where the bank changes, and for a
+ * switchable cartridge also $A000-$BFFF, which can be RAM. The tool
+ * translates the ROM side of each bank from the image (emit_rom_side), as
+ * for an XL bank page, and the capture gives the RAM side. */
+static int cart_bank_page(unsigned p)
 {
-    if (a >= 0x5000u && a < 0x5800u)
-        return os_img[0x1000u + (a - 0x5000u)];
-    return os_img[a - 0xC000u];
+    return cart_xegs && p >= 0x80u && (p <= 0x9Fu || (cart_sw && p <= 0xBFu));
 }
 
 /* Format detection from the content (FR-02), then the parser.
@@ -238,16 +263,21 @@ static int load_image(const char *path)
     sally_media_err e = sally_media_read_file(path, img_buf, sizeof img_buf, sizeof img_buf, &img_len);
     sally_media_format fmt = e == SALLY_MEDIA_OK ? sally_media_detect(img_buf, img_len) : SALLY_FMT_UNKNOWN;
     unsigned i;
-    if (e == SALLY_MEDIA_OK && (fmt == SALLY_FMT_ATR || fmt == SALLY_FMT_CAS)) {
-        fprintf(stderr, "sallyport: image %s: %s images are not supported at v0.2 (cartridges and XEX only)\n", path,
-                fmt == SALLY_FMT_ATR ? "ATR" : "CAS");
+    if (e == SALLY_MEDIA_OK && fmt == SALLY_FMT_CAS) {
+        fprintf(stderr, "sallyport: image %s: CAS images are not supported at v0.5 (cartridges, XEX and ATR)\n",
+                path);
         return -1;
     }
-    if (e == SALLY_MEDIA_OK && fmt == SALLY_FMT_XEX) {
+    if (e == SALLY_MEDIA_OK && fmt == SALLY_FMT_ATR) {
+        is_atr = 1;
+        e = sally_atr_parse(img_buf, img_len, &atr);
+    } else if (e == SALLY_MEDIA_OK && fmt == SALLY_FMT_XEX) {
         is_xex = 1;
         e = sally_xex_parse(img_buf, img_len, &xex);
     } else if (e == SALLY_MEDIA_OK) {
         e = sally_cart_parse(img_buf, img_len, &cart);
+        if (e == SALLY_MEDIA_OK && sally_xegs_len(cart.type, &cart_sw) != 0)
+            cart_xegs = cart.type;
     }
     if (e != SALLY_MEDIA_OK) {
         fprintf(stderr, "sallyport: image %s: %s\n", path, sally_media_error(e));
@@ -399,8 +429,8 @@ static int peek(const sally_bus *b, uint16_t a, uint8_t *v)
         *v = b->page_rom[p][a & 0xFFu];
         return 1;
     }
-    if (b->page_kind[p] == SALLY_PAGE_RAM) {
-        *v = b->ram[a];
+    if (SALLY_PAGE_IS_RAM(b->page_kind[p])) {
+        *v = sally_bus_ram_byte(b, a);
         return 0;
     }
     return -1;
@@ -455,8 +485,9 @@ static void capture_step(sally_cpu *c, sally_bus *b)
         k = peek(b, pc0, &op0);
         if (k < 0) {
             io_steps++;
-        } else if (k == 1 && xl_bank_page(pc0 >> 8u)) {
-            /* The ROM side of an XL bank page: translated from the OS image. */
+        } else if (k == 1 && (xl_bank_page(pc0 >> 8u) || cart_bank_page(pc0 >> 8u))) {
+            /* The ROM side of an XL bank page or an XEGS page: translated
+             * from the OS image or the cartridge image. */
         } else {
             unsigned j;
             if (!seen[pc0]) {
@@ -485,7 +516,7 @@ static void capture_step(sally_cpu *c, sally_bus *b)
     n = b->trace_len < b->trace_cap ? b->trace_len : b->trace_cap;
     sp_keyuse_step(&keyuse, tbuf, n, pc0, os_code_at(k, pc0));
     for (i = 0; i < n; i++)
-        if (tbuf[i].write && run_code[tbuf[i].addr] && b->page_kind[tbuf[i].addr >> 8] == SALLY_PAGE_RAM) {
+        if (tbuf[i].write && run_code[tbuf[i].addr] && SALLY_PAGE_IS_RAM(b->page_kind[tbuf[i].addr >> 8])) {
             code_written[tbuf[i].addr] = 1;
             run_written[tbuf[i].addr] = 1;
         }
@@ -523,6 +554,15 @@ static void run_step(sally_cpu *c, sally_bus *b)
             sp_xex_trap(&sp_xex_state, c, b);
             if (capturing)
                 entered[c->pc] = 1;
+            return;
+        }
+    }
+    if (!c->halted && sp_sio_at(&sp_sio_state, b, c->pc)) {
+        SP_REPOLL;
+        if (!c->nmi_pend && !c->irq_pend) {
+            /* The SIO service (FR-31), then an RTS at SIOV. */
+            sp_sio_service(&sp_sio_state, c, b);
+            sally_cpu_step_as(c, b, 0x60);
             return;
         }
     }
@@ -621,6 +661,7 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned p
         return -1;
     }
     sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    sp_sio_start(&sp_sio_state, is_atr ? &atr : NULL);
     if (resume) {
         const char *err = "";
         if (sally_state_load(&m, resume_rep.snap, resume_rep.snap_len, &err) != 0) {
@@ -668,7 +709,7 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned p
         alog.count = 0;
         for (row = 0; row < SALLY_FB_H; row++)
             hf = fnv(hf, &m.gtia.fb[row][24], 336);
-        hr = fnv(FNV_INIT, m.bus.ram, top);
+        hr = ram_hash(&m, top);
         all = fnv(all, &hf, sizeof hf);
         all = fnv(all, &hr, sizeof hr);
     }
@@ -777,7 +818,7 @@ static void key_scan(void)
     uint16_t first = 0;
     for (a = 0; a < 256u; a++) {
         int kind = m.bus.page_kind[a];
-        skip[a] = (uint8_t)((kind != SALLY_PAGE_RAM && kind != SALLY_PAGE_ROM) ||
+        skip[a] = (uint8_t)((!SALLY_PAGE_IS_RAM(kind) && kind != SALLY_PAGE_ROM) ||
                             os_code_at(kind == SALLY_PAGE_ROM, (uint16_t)(a << 8)));
     }
     for (a = 0; a < 65536u; a++)
@@ -845,6 +886,7 @@ static int probe_run(int xl, unsigned *hit)
             r = -1;
         } else {
             sp_xex_start(&sp_xex_state, img_buf, xseg, xex.nseg);
+            sp_sio_start(&sp_sio_state, NULL);
             capturing = 0;
             probe_hit = 0;
             probe_on_xl = xl;
@@ -880,8 +922,10 @@ static int select_machine(const char *arg, const char *os_override_path)
             machine_xl = 0;
         else if (strcmp(arg, "xl") == 0)
             machine_xl = 1;
+        else if (strcmp(arg, "130xe") == 0)
+            machine_xl = machine_xe = 1;
         else {
-            fprintf(stderr, "sallyport: --machine must be 800 or xl\n");
+            fprintf(stderr, "sallyport: --machine must be 800, xl or 130xe\n");
             return 2;
         }
         snprintf(machine_why, sizeof machine_why, "--machine %s", arg);
@@ -895,6 +939,16 @@ static int select_machine(const char *arg, const char *os_override_path)
         }
         machine_xl = n == SALLY_OS_XL_LEN;
         snprintf(machine_why, sizeof machine_why, "size of the --os image");
+    } else if (is_atr) {
+        /* A disk title: the XL/XE 64K, the most common machine of the
+         * disk titles (--machine selects a different one). */
+        machine_xl = 1;
+        snprintf(machine_why, sizeof machine_why, "disk default");
+    } else if (!is_xex && cart_xegs) {
+        /* An XEGS cartridge is for the XE game system, an XL-class
+         * machine. */
+        machine_xl = 1;
+        snprintf(machine_why, sizeof machine_why, "XEGS cartridge default");
     } else if (!is_xex) {
         machine_xl = 0;
         snprintf(machine_why, sizeof machine_why, "cartridge default");
@@ -928,7 +982,7 @@ static int select_machine(const char *arg, const char *os_override_path)
                             "800 has no RAM; use --machine xl\n", xex.seg[i].start, xex.seg[i].end);
             return 1;
         }
-    printf("machine: %s (%s)\n", machine_xl ? "XL/XE 64K" : "800 48K", machine_why);
+    printf("machine: %s (%s)\n", machine_xe ? "130XE 128K" : machine_xl ? "XL/XE 64K" : "800 48K", machine_why);
     return 0;
 }
 
@@ -940,7 +994,7 @@ static unsigned rom_flow(const sally_bus *b)
 {
     unsigned head = 0, tail = 0, added = 0, a;
     for (a = 0; a < 65536u; a++)
-        if (seen[a] && b->page_kind[a >> 8] == SALLY_PAGE_ROM && !xl_bank_page(a >> 8))
+        if (seen[a] && b->page_kind[a >> 8] == SALLY_PAGE_ROM && !xl_bank_page(a >> 8) && !cart_bank_page(a >> 8))
             queue[tail++] = (uint16_t)a;
     while (head != tail) {
         uint16_t pc = queue[head++];
@@ -958,7 +1012,8 @@ static unsigned rom_flow(const sally_bus *b)
             next[n++] = (uint16_t)(lo | (hi << 8));
         for (i = 0; i < n; i++) {
             uint8_t v;
-            if (seen[next[i]] || peek(b, next[i], &v) != 1 || xl_bank_page(next[i] >> 8))
+            if (seen[next[i]] || peek(b, next[i], &v) != 1 || xl_bank_page(next[i] >> 8) ||
+                cart_bank_page(next[i] >> 8))
                 continue;
             seen[next[i]] = 2;
             opcode[next[i]] = v;
@@ -978,7 +1033,7 @@ static unsigned rom_scan(const sally_bus *b)
     unsigned a, added = 0;
     for (a = 0; a < 65536u; a++) {
         uint8_t v;
-        if (seen[a] || peek(b, (uint16_t)a, &v) != 1 || xl_bank_page(a >> 8))
+        if (seen[a] || peek(b, (uint16_t)a, &v) != 1 || xl_bank_page(a >> 8) || cart_bank_page(a >> 8))
             continue;
         seen[a] = 3;
         opcode[a] = v;
@@ -999,8 +1054,9 @@ static uint8_t ram_snap[65536];
 static int ram_page(const sally_bus *b, unsigned p)
 {
     if (machine_xl)
-        return !(p >= 0xD0u && p <= 0xD7u) && (b->page_kind[p] != SALLY_PAGE_ROM || xl_bank_page(p));
-    return b->page_kind[p] == SALLY_PAGE_RAM;
+        return !(p >= 0xD0u && p <= 0xD7u) && (b->page_kind[p] != SALLY_PAGE_ROM || xl_bank_page(p) ||
+                                                (cart_sw && cart_bank_page(p)));
+    return b->page_kind[p] == SALLY_PAGE_RAM || (cart_sw && cart_bank_page(p));
 }
 
 static unsigned ram_scan(const sally_bus *b)
@@ -1172,7 +1228,17 @@ static void emit_bytes(FILE *o, const char *name, const uint8_t *d, size_t n)
  * trap applies, and no goto or fall-through gets to it directly. */
 static int is_trap(unsigned a)
 {
-    return is_xex && (a == SP_XEX_TRAP_BOOT || a == SP_XEX_TRAP_INIT);
+    return (is_xex && (a == SP_XEX_TRAP_BOOT || a == SP_XEX_TRAP_INIT)) || (is_atr && a == SP_SIOV);
+}
+
+/* The page switch case of a trap address: back to the dispatcher when the
+ * trap applies. */
+static void emit_trap_case(FILE *o, unsigned a)
+{
+    if (is_atr)
+        fprintf(o, "        case 0x%04X: if (sp_sio_at(&sp_sio_state, b, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
+    else
+        fprintf(o, "        case 0x%04X: if (sp_xex_at(&sp_xex_state, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
 }
 
 /* Code variants (FR-49): a RAM address that had more than one opcode in the
@@ -1187,11 +1253,11 @@ static unsigned emit_variants(FILE *o, unsigned p, unsigned a)
 {
     unsigned op, n = 0;
     fprintf(o, "    L_%04X: /* variants */\n", a);
-    if (xl_bank_page(p))
-        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return 0;\n", p);
+    if (xl_bank_page(p) || cart_bank_page(p))
+        fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return 0;\n", p);
     else
-        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return -1;\n", p);
-    fprintf(o, "        switch (b->ram[0x%04X]) {\n", a);
+        fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return -1;\n", p);
+    fprintf(o, "        switch (SP_RAM(0x%04X)) {\n", a);
     for (op = 0; op < 256u; op++) {
         if (!((opset[a][op >> 3] >> (op & 7u)) & 1u))
             continue;
@@ -1209,14 +1275,14 @@ static unsigned emit_variants(FILE *o, unsigned p, unsigned a)
 static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
 {
     unsigned a, count = 0;
-    int rom = b->page_kind[p] == SALLY_PAGE_ROM && !xl_bank_page(p);
+    int rom = b->page_kind[p] == SALLY_PAGE_ROM && !xl_bank_page(p) && !cart_bank_page(p);
     fprintf(o, "static int pg_%02X(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", p);
     fprintf(o, "    for (;;) {\n        switch (c->pc) {\n");
     for (a = p << 8; a < ((p + 1u) << 8); a++) {
         if (!usable(a))
             continue;
         if (is_trap(a))
-            fprintf(o, "        case 0x%04X: if (sp_xex_at(&sp_xex_state, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
+            emit_trap_case(o, a);
         else
             fprintf(o, "        case 0x%04X: goto L_%04X;\n", a, a);
     }
@@ -1236,15 +1302,14 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
          * Thus a missed-code stop leaves the machine at the instruction
          * boundary, where the report snapshot must be (FR-47). Only the CPU
          * writes RAM, so the byte is the same at the fetch cycle. */
-        if (!rom && xl_bank_page(p))
-            /* XL bank page in ROM mode: back to the dispatcher, which runs
-             * the ROM side (pgR_). */
-            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM) return 0;\n"
-                       "        if (b->ram[0x%04X] != 0x%02X) return -1;\n",
+        if (!rom && (xl_bank_page(p) || cart_bank_page(p)))
+            /* XL bank page or XEGS page in ROM mode: back to the
+             * dispatcher, which runs the ROM side (pgR_ or pgK_). */
+            fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return 0;\n"
+                       "        if (SP_RAM(0x%04X) != 0x%02X) return -1;\n",
                     p, a, op);
         else if (!rom)
-            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_RAM || b->ram[0x%04X] != 0x%02X) return -1;\n",
-                    p, a, op);
+            fprintf(o, "        if (!SP_IS_RAM(0x%02X) || SP_RAM(0x%04X) != 0x%02X) return -1;\n", p, a, op);
         fprintf(o, "        SP_C_OPCODE;\n");
         fprintf(o, "        { %s; }\n        if (SP_GEN_STOP) return 0;\n", sally_cpu_microops(op));
         if (op == 0x4C && rom) {
@@ -1277,28 +1342,57 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
  * the OS image (ROM bytes cannot change, as in rom_scan). Each instruction
  * first checks that the page is ROM: a port B write can change the map, and
  * then the dispatcher runs the RAM side (pg_). */
+static unsigned emit_rom_side(FILE *o, const char *fname, unsigned p, const uint8_t *src, int bank);
+
 static unsigned emit_xl_rom_page(FILE *o, unsigned p)
 {
+    char fname[16];
+    size_t off = (p >= 0x50u && p <= 0x57u) ? 0x1000u + ((p - 0x50u) << 8) : (p << 8) - 0xC000u;
+    snprintf(fname, sizeof fname, "pgR_%02X", p);
+    return emit_rom_side(o, fname, p, &os_img[off], -1);
+}
+
+/* The ROM side of an XEGS page: one function for each bank of $8000-$9FFF
+ * (pgKbb_pp), and one for the fixed bank at $A000-$BFFF of a switchable
+ * cartridge. Each instruction first checks the page kind and the bank: a
+ * bank select or a disable goes back to the dispatcher. */
+static unsigned emit_cart_bank_page(FILE *o, unsigned p, unsigned bank)
+{
+    char fname[16];
+    size_t off = p < 0xA0u ? (size_t)bank * 8192u + ((p - 0x80u) << 8) : cart.len - 8192u + ((p - 0xA0u) << 8);
+    snprintf(fname, sizeof fname, "pgK%02X_%02X", bank, p);
+    return emit_rom_side(o, fname, p, &cart.data[off], p < 0xA0u ? (int)bank : -1);
+}
+
+/* The ROM side of a page from the 256 bytes src: an instruction at each
+ * address (ROM bytes cannot change, as in rom_scan). Each instruction goes
+ * back to the dispatcher if the page is not ROM, or (bank >= 0) if the
+ * XEGS bank is not bank. */
+static unsigned emit_rom_side(FILE *o, const char *fname, unsigned p, const uint8_t *src, int bank)
+{
     unsigned a, count = 0;
-    fprintf(o, "static int pgR_%02X(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", p);
+    fprintf(o, "static int %s(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", fname);
     fprintf(o, "    for (;;) {\n        switch (c->pc) {\n");
     for (a = p << 8; a < ((p + 1u) << 8); a++) {
         if (is_trap(a))
-            fprintf(o, "        case 0x%04X: if (sp_xex_at(&sp_xex_state, 0x%04X)) return 0; goto L_%04X;\n", a, a, a);
+            emit_trap_case(o, a);
         else
             fprintf(o, "        case 0x%04X: goto L_%04X;\n", a, a);
     }
     fprintf(o, "        default: return 0;\n        }\n");
     for (a = p << 8; a < ((p + 1u) << 8); a++) {
-        uint8_t op = xl_rom_byte(a);
+        uint8_t op = src[a & 0xFFu];
         unsigned len = op_len(op), next = a + len;
         count++;
         fprintf(o, "    L_%04X: /* %s */\n", a, sally_cpu_mnemonic(op));
-        fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_ROM) return 0;\n", p);
+        if (bank >= 0)
+            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_ROM || b->cart_bank != %du) return 0;\n", p, bank);
+        else
+            fprintf(o, "        if (b->page_kind[0x%02X] != SALLY_PAGE_ROM) return 0;\n", p);
         fprintf(o, "        SP_C_OPCODE;\n");
         fprintf(o, "        { %s; }\n        if (SP_GEN_STOP) return 0;\n", sally_cpu_microops(op));
         if (op == 0x4C && ((a + 2u) >> 8) == p) {
-            unsigned tg = (unsigned)xl_rom_byte(a + 1u) | ((unsigned)xl_rom_byte(a + 2u) << 8);
+            unsigned tg = (unsigned)src[(a + 1u) & 0xFFu] | ((unsigned)src[(a + 2u) & 0xFFu] << 8);
             if ((tg >> 8) == p && !is_trap(tg)) {
                 fprintf(o, "        goto L_%04X;\n", tg);
                 continue;
@@ -1334,12 +1428,19 @@ static int generate(const char *path, int pal)
     fprintf(o, "/* Generated by sallyport port. Translated 6502 code and the images as\n"
                " * data. This file contains a translation of a game image and is for the\n"
                " * owner of that image only. Do not edit. */\n"
-               "#include \"sp_gen.h\"\n#include \"cpu_ops.h\"\n#include \"sp_xex.h\"\n\n"
+               "#include \"sp_gen.h\"\n#include \"cpu_ops.h\"\n#include \"sp_xex.h\"\n#include \"sp_sio.h\"\n\n"
                "#if defined(__clang__)\n#pragma clang diagnostic ignored \"-Wunused-label\"\n#endif\n\n"
                "/* Back to the dispatcher at a frame end, an interrupt, a WSYNC repoll\n"
                " * or a KIL: the same instruction boundary as the interpreter. */\n"
                "#define SP_GEN_STOP (c->nmi_pend | c->irq_pend | c->halted | \\\n"
                "    (b->repoll_at != SALLY_NEVER) | (m->gtia.frames != f0))\n\n");
+    /* The RAM guard: the page is RAM, and the opcode in RAM. On the 130XE
+     * the CPU window can be the extended bank (FR-25c). */
+    if (machine_xe)
+        fprintf(o, "#define SP_IS_RAM(p) SALLY_PAGE_IS_RAM(b->page_kind[p])\n"
+                   "#define SP_RAM(a) sally_bus_ram_byte(b, (a))\n\n");
+    else
+        fprintf(o, "#define SP_IS_RAM(p) (b->page_kind[p] == SALLY_PAGE_RAM)\n#define SP_RAM(a) (b->ram[a])\n\n");
     emit_bytes(o, "sp_gen_os", os_img, os_len);
     fprintf(o, "const size_t sp_gen_os_len = %zu;\nconst int sp_gen_xl = %d;\nconst int sp_gen_os_altirra = %d;\n\n",
             os_len, machine_xl, strcmp(os_sha, os_pinned_sha()) == 0);
@@ -1360,6 +1461,16 @@ static int generate(const char *path, int pal)
         emit_bytes(o, "sp_gen_xex", none, 1);
         fprintf(o, "const sp_xex_seg sp_gen_xex_seg[1] = {{0, 0, 0}};\nconst unsigned sp_gen_xex_nseg = 0;\n");
     }
+    fprintf(o, "const unsigned sp_gen_cart_type = %uu;\nconst int sp_gen_xe = %d;\n", is_xex || is_atr ? 0u : cart_xegs,
+            machine_xe);
+    if (is_atr) {
+        emit_bytes(o, "sp_gen_disk", img_buf, img_len);
+        fprintf(o, "const size_t sp_gen_disk_len = %zu;\n", img_len);
+    } else {
+        static const uint8_t none[1] = {0};
+        emit_bytes(o, "sp_gen_disk", none, 1);
+        fprintf(o, "const size_t sp_gen_disk_len = 0;\n");
+    }
     fprintf(o, "const int sp_gen_pal = %d;\n", pal);
     fprintf(o, "const char sp_gen_image_sha256[65] = \"%s\";\n\n", image_sha);
     for (p = 0; p < 256u; p++) {
@@ -1367,6 +1478,18 @@ static int generate(const char *path, int pal)
             translated += emit_page(o, &m.bus, p);
         if (xl_bank_page(p))
             translated += emit_xl_rom_page(o, p);
+        if (cart_bank_page(p)) {
+            unsigned k, nb = p < 0xA0u ? (unsigned)(cart.len / 8192u) : 1u;
+            for (k = 0; k < nb; k++)
+                translated += emit_cart_bank_page(o, p, k);
+            if (p < 0xA0u) {
+                fprintf(o, "static int (*const pgK_%02X[%u])(sally_machine *, sally_cpu *, sally_bus *, uint64_t) = {", p,
+                        nb);
+                for (k = 0; k < nb; k++)
+                    fprintf(o, "%spgK%02X_%02X", k ? ", " : "", k, p);
+                fprintf(o, "};\n\n");
+            }
+        }
     }
     fprintf(o, "const unsigned sp_gen_instructions = %u;\n\n", translated);
     fprintf(o, "int sp_gen_run_frame(sally_machine *m)\n{\n"
@@ -1382,9 +1505,28 @@ static int generate(const char *path, int pal)
     if (is_xex)
         fprintf(o, "        if (sp_xex_at(&sp_xex_state, c->pc)) {\n            sp_xex_trap(&sp_xex_state, c, b);\n"
                    "            continue;\n        }\n");
+    if (is_atr)
+        /* The SIO service (FR-31), then an RTS at SIOV: the same steps as
+         * run_step with sally_cpu_step_as in the port tool. */
+        fprintf(o, "        if (sp_sio_at(&sp_sio_state, b, c->pc)) {\n            sp_sio_service(&sp_sio_state, c, b);\n"
+                   "            SP_C_OPCODE;\n            c->op = 0x60;\n            { %s; }\n            continue;\n"
+                   "        }\n",
+                sally_cpu_microops(0x60));
     fprintf(o, "        switch (c->pc >> 8) {\n");
     for (p = 0; p < 256u; p++) {
-        if (xl_bank_page(p) && page_used[p])
+        char rom_side[32];
+        if (cart_bank_page(p)) {
+            if (p < 0xA0u)
+                snprintf(rom_side, sizeof rom_side, "pgK_%02X[b->cart_bank]", p);
+            else
+                snprintf(rom_side, sizeof rom_side, "pgK00_%02X", p);
+            if (page_used[p])
+                fprintf(o, "        case 0x%02X: r = b->page_kind[0x%02X] == SALLY_PAGE_ROM ? %s(m, c, b, f0) "
+                           ": pg_%02X(m, c, b, f0); break;\n", p, p, rom_side, p);
+            else
+                fprintf(o, "        case 0x%02X: r = b->page_kind[0x%02X] == SALLY_PAGE_ROM ? %s(m, c, b, f0) : -1; "
+                           "break;\n", p, p, rom_side);
+        } else if (xl_bank_page(p) && page_used[p])
             fprintf(o, "        case 0x%02X: r = b->page_kind[0x%02X] == SALLY_PAGE_ROM ? pgR_%02X(m, c, b, f0) "
                        ": pg_%02X(m, c, b, f0); break;\n", p, p, p, p);
         else if (xl_bank_page(p))
@@ -1494,6 +1636,8 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
     rsp_arg(f, gen_c);
     rsp_arg(f, SP_SRC_DIR "/runtime/sp_runtime.c");
     rsp_arg(f, SP_SRC_DIR "/runtime/sp_xex.c");
+    rsp_arg(f, SP_SRC_DIR "/runtime/sp_sio.c");
+    rsp_arg(f, SP_SRC_DIR "/media/atr.c");
     rsp_arg(f, SP_SRC_DIR "/media/report.c");
     rsp_arg(f, SP_SRC_DIR "/media/rec.c");
     rsp_arg(f, SP_SRC_DIR "/runtime/sp_input.c");
@@ -1643,10 +1787,14 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "image sha256     %s\n", image_sha);
     if (is_xex)
         fprintf(t, "format           XEX file, %u segments, direct load at the OS disk boot (FR-33)\n", xex.nseg);
+    else if (is_atr)
+        fprintf(t, "format           ATR disk, %u sectors of %u bytes, OS boot with the SIO service (FR-13a, FR-31)\n",
+                atr.sectors, atr.sector_size);
     else
-        fprintf(t, "format           %s, standard %uK cartridge\n", cart.had_header ? "CART file" : "raw dump",
-                (unsigned)(cart.len / 1024u));
-    fprintf(t, "machine          %s, %s (%s)\n", machine_xl ? "Atari XL/XE, 64K" : "Atari 800, 48K",
+        fprintf(t, "format           %s, %s %uK cartridge\n", cart.had_header ? "CART file" : "raw dump",
+                cart_xegs ? (cart_sw ? "switchable XEGS" : "XEGS") : "standard", (unsigned)(cart.len / 1024u));
+    fprintf(t, "machine          %s, %s (%s)\n",
+            machine_xe ? "Atari 130XE, 128K" : machine_xl ? "Atari XL/XE, 64K" : "Atari 800, 48K",
             ri->pal ? "PAL" : "NTSC", machine_why);
     fprintf(t, "OS               %s, sha256 %s%s\n", ri->os_override ? ri->os_path : os_pinned_name(), os_sha,
             ri->os_override ? " (override)" : "");
@@ -1715,11 +1863,15 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(j, ",\n  \"image_sha256\": \"%s\",\n", image_sha);
     if (is_xex)
         fprintf(j, "  \"format\": {\"kind\": \"xex\", \"segments\": %u, \"size\": %zu},\n", xex.nseg, img_len);
+    else if (is_atr)
+        fprintf(j, "  \"format\": {\"kind\": \"atr\", \"sectors\": %u, \"sector_size\": %u, \"size\": %zu},\n",
+                atr.sectors, atr.sector_size, img_len);
     else
-        fprintf(j, "  \"format\": {\"kind\": \"cartridge\", \"cart_header\": %s, \"size\": %zu},\n",
-                cart.had_header ? "true" : "false", cart.len);
+        fprintf(j, "  \"format\": {\"kind\": \"cartridge\", \"cart_header\": %s, \"cart_type\": %u, \"size\": %zu},\n",
+                cart.had_header ? "true" : "false", cart.type, cart.len);
     fprintf(j, "  \"machine\": {\"model\": \"%s\", \"ram_kb\": %d, \"region\": \"%s\", \"selected_by\": ",
-            machine_xl ? "xl" : "800", machine_xl ? 64 : 48, ri->pal ? "PAL" : "NTSC");
+            machine_xe ? "130xe" : machine_xl ? "xl" : "800", machine_xe ? 128 : machine_xl ? 64 : 48,
+            ri->pal ? "PAL" : "NTSC");
     json_str(j, machine_why);
     fprintf(j, "},\n");
     fprintf(j, "  \"os\": {\"name\": ");
@@ -1793,8 +1945,8 @@ static int usage(void)
 {
     fprintf(stderr,
             "usage: sallyport port IMAGE [--out FILE] [--target windows|linux|android] [--os FILE] [--pal]\n"
-            "                      [--machine 800|xl]\n"
-            "       sallyport machine IMAGE [--machine 800|xl] [--os FILE]   (the machine selection only)\n"
+            "                      [--machine 800|xl|130xe]\n"
+            "       sallyport machine IMAGE [--machine 800|xl|130xe] [--os FILE]   (the machine selection only)\n"
             "       sallyport --version   (print the version and stop)\n"
             "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
             "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
@@ -1813,8 +1965,9 @@ static int usage(void)
             "                           --rec FILE then gives one run from the snapshot, with the frame\n"
             "                           numbers of the report. With no --rec: one run with no input and\n"
             "                           one with seeded random input, from the snapshot.\n"
-            "  --machine 800|xl         the 800 48K or the XL/XE 64K (FR-25b). Default: the size of the\n"
-            "                           --os image, else the 800 for a cartridge and a probe for a XEX.\n");
+            "  --machine 800|xl|130xe   the 800 48K, the XL/XE 64K (FR-25b) or the 130XE 128K (FR-25c).\n"
+            "                           Default: the size of the --os image, else the XL for an XEGS\n"
+            "                           cartridge, the 800 for a different cartridge and a probe for a XEX.\n");
     return 2;
 }
 
@@ -1975,7 +2128,8 @@ static int db_path_for(const char *out, char *path, size_t cap)
         return -1;
     if (SP_MKDIR(dir) != 0 && errno != EEXIST)
         return -1;
-    if (snprintf(path, cap, "%s/%s%s.db", dir, image_sha, machine_xl ? "-xl" : "") >= (int)cap)
+    if (snprintf(path, cap, "%s/%s%s.db", dir, image_sha, machine_xe ? "-130xe" : machine_xl ? "-xl" : "") >=
+        (int)cap)
         return -1;
     return 0;
 }
@@ -2007,6 +2161,7 @@ static int play_power_on(void *vctx, sally_machine *mm)
         return -1;
     }
     sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    sp_sio_start(&sp_sio_state, is_atr ? &atr : NULL);
     c->frame = 0;
     if (have_resume) {
         const char *err = "";
@@ -2397,6 +2552,7 @@ static unsigned long level_b(char *why, size_t cap)
         return 0;
     }
     sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    sp_sio_start(&sp_sio_state, is_atr ? &atr : NULL);
     capturing = 0;
     for (f = 0; f < LEVEL_B_FRAMES; f++) {
         uint64_t hf = FNV_INIT;
@@ -2537,7 +2693,7 @@ static int batch_item_main(int argc, char **argv)
         snprintf(detail, sizeof detail, "no machine model for this image");
         goto row;
     }
-    snprintf(mach, sizeof mach, "%s", machine_xl ? "XL 64K" : "800 48K");
+    snprintf(mach, sizeof mach, "%s", machine_xe ? "130XE 128K" : machine_xl ? "XL 64K" : "800 48K");
     if (load_os(os_default_path()) != 0) {
         fail = SP_FAIL_DEFECT;
         snprintf(detail, sizeof detail, "the OS image did not load");
@@ -2931,8 +3087,13 @@ int main(int argc, char **argv)
         if (interp_run(r, pal, runs[i].capture, runs[i].resume, keys_on && runs[i].capture ? KEY_POINTS_RUN : 0u,
                        frames, &runs[i].all, &runs[i].audio))
             return 1;
-        if (i == 0)
-            memcpy(ram_snap, m.bus.ram, sizeof ram_snap);
+        if (i == 0) {
+            /* The RAM as the CPU sees it (on the 130XE, with the window). */
+            unsigned a;
+            for (a = 0; a < 65536u; a++)
+                ram_snap[a] = SALLY_PAGE_IS_RAM(m.bus.page_kind[a >> 8]) ? sally_bus_ram_byte(&m.bus, (uint16_t)a)
+                                                                         : m.bus.ram[a];
+        }
         key_scan();
         if (i == key_run && (keyuse.kinds || scan_hits)) {
             snprintf(path, sizeof path, "%s/keys_2.rec", work);

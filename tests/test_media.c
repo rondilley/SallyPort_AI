@@ -23,7 +23,7 @@ static int failures;
         }                                                                      \
     } while (0)
 
-static uint8_t img[(1u << 20) + 64];
+static uint8_t img[SALLY_QUOTA_ATR + 64]; /* the largest quota (ATR) */
 static sally_cart cart;
 
 /* Deterministic generator for the fuzz test (no host random source). */
@@ -77,6 +77,21 @@ static void test_valid(void)
     CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_OK);
     CHECK(cart.type == 2 && cart.len == 16384);
 
+    /* v0.5: the XEGS types of FR-12. */
+    {
+        static const unsigned types[6] = {12, 13, 14, 33, 34, 35};
+        static const size_t lens[6] = {32768, 65536, 131072, 32768, 65536, 131072};
+        unsigned i;
+        for (i = 0; i < 6; i++) {
+            n = make_cart(types[i], lens[i], 0);
+            CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_OK);
+            CHECK(cart.type == types[i] && cart.len == lens[i] && cart.had_header);
+            CHECK(cart.data[lens[i] - 1] == (uint8_t)((lens[i] - 1) * 7u + 3u));
+            CHECK(sally_cart_type_len(types[i]) == lens[i]);
+        }
+        CHECK(sally_cart_type_len(0) == 0 && sally_cart_type_len(23) == 0 && sally_cart_type_len(67) == 0);
+    }
+
     /* A raw image that starts with "CAR" but not "CART" is raw data. */
     memset(img, 0xA5, 8192);
     memcpy(img, "CARX", 4);
@@ -87,7 +102,7 @@ static void test_valid(void)
 static void test_invalid(void)
 {
     size_t n;
-    sally_cart before;
+    static sally_cart before; /* 128 KB: not on the stack */
     memset(&cart, 0x5A, sizeof cart);
     before = cart;
     memset(img, 0xA5, 40000); /* no "CART" magic */
@@ -123,8 +138,10 @@ static void test_invalid(void)
     CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_EHEADER);
     n = make_cart(0, 8192, 0);
     CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_ETYPE);
-    n = make_cart(12, 32768, 0); /* XEGS: not at v0.1 */
+    n = make_cart(23, 32768, 0); /* XEGS 256K: not in FR-12 */
     CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_ETYPE);
+    n = make_cart(12, 65536, 0); /* XEGS 32K type with 64K of data */
+    CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_EHEADER);
     n = make_cart(0x01000001u, 8192, 0);
     CHECK(sally_cart_parse(img, n, &cart) == SALLY_MEDIA_ETYPE);
     CHECK(memcmp(&cart, &before, sizeof cart) == 0); /* no change on error */
@@ -161,14 +178,13 @@ static void test_fuzz(void)
                 img[i] = (uint8_t)next_rand();
             memcpy(img, "CART", 4);
             img[4] = img[5] = img[6] = 0;
-            img[7] = (uint8_t)(next_rand() % 4u);
+            img[7] = (uint8_t)(next_rand() % 40u);
             break;
         }
         e = sally_cart_parse(img, n, &cart);
         if (e == SALLY_MEDIA_OK) {
             ok++;
-            CHECK(cart.len == 8192 || cart.len == 16384);
-            CHECK(cart.type == SALLY_CART_STD8 || cart.type == SALLY_CART_STD16);
+            CHECK(cart.len == sally_cart_type_len(cart.type) && cart.len != 0);
         }
     }
     CHECK(ok > 0);
@@ -335,8 +351,126 @@ static void test_xex_fuzz(void)
     }
 }
 
+/* v0.5: the ATR parser (FR-02, FR-13a). */
+static size_t make_atr(unsigned ssize, size_t data_len, size_t file_extra)
+{
+    size_t i, par = data_len / 16u;
+    memset(img, 0, 16);
+    img[0] = 0x96;
+    img[1] = 0x02;
+    img[2] = (uint8_t)par;
+    img[3] = (uint8_t)(par >> 8);
+    img[4] = (uint8_t)ssize;
+    img[5] = (uint8_t)(ssize >> 8);
+    img[6] = (uint8_t)(par >> 16);
+    for (i = 0; i < data_len + file_extra; i++)
+        img[16 + i] = (uint8_t)(i / 128u);
+    return 16u + data_len + file_extra;
+}
+
+static void test_atr(void)
+{
+    static sally_atr a, before;
+    static uint8_t sec[256];
+    size_t n;
+    unsigned len = 0;
+
+    /* Single density: 720 x 128. */
+    n = make_atr(128, 720u * 128u, 0);
+    CHECK(sally_media_detect(img, n) == SALLY_FMT_ATR);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK);
+    CHECK(a.sectors == 720 && a.sector_size == 128 && a.data == img + 16 && a.image_boot == 3 && !a.packed);
+    CHECK(sally_atr_read(&a, 1, sec, &len) == 0 && len == 128 && sec[0] == 0);
+    CHECK(sally_atr_read(&a, 720, sec, &len) == 0 && len == 128 && sec[0] == (719u & 0xFFu));
+    CHECK(sally_atr_read(&a, 0, sec, &len) != 0 && sally_atr_read(&a, 721, sec, &len) != 0);
+
+    /* Double density, 3 x 128 boot sectors then 717 x 256 (HRM 10.1). */
+    n = make_atr(256, 384u + 717u * 256u, 0);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK);
+    CHECK(a.sectors == 720 && a.sector_size == 256 && a.image_boot == 3);
+    CHECK(sally_atr_read(&a, 3, sec, &len) == 0 && len == 128 && sec[0] == 2);
+    CHECK(sally_atr_read(&a, 4, sec, &len) == 0 && len == 256 && sec[0] == 3 && sec[255] == 4);
+    CHECK(sally_atr_read(&a, 720, sec, &len) == 0 && len == 256 && sec[0] == (((384u + 716u * 256u) / 128u) & 0xFFu));
+
+    /* Double density with full 256-byte boot slots: the low 4 bits of the
+     * header length are 0 (HRM 10.3, the oracle rule). */
+    n = make_atr(256, 720u * 256u, 0);
+    CHECK((img[2] & 0x0F) == 0);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK);
+    CHECK(a.sectors == 720 && a.image_boot == 0 && a.boot == 3 && !a.packed);
+    CHECK(sally_atr_read(&a, 2, sec, &len) == 0 && len == 128 && sec[0] == 2);
+    CHECK(sally_atr_read(&a, 4, sec, &len) == 0 && len == 256 && sec[0] == 6);
+
+    /* The same with the 3 boot sectors back to back (packed). */
+    memset(img + 16 + 512, 0, 256);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK && a.packed);
+    CHECK(sally_atr_read(&a, 2, sec, &len) == 0 && len == 128 && sec[0] == 1);
+
+    /* The header length is not used: a header that gives two times the
+     * file length (a fault of some tools), and a partial last sector with
+     * zeros after the end of the file. */
+    n = make_atr(128, 4u * 128u, 0);
+    img[2] = 0x40; /* 1024 bytes in the header, 512 in the file */
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK && a.sectors == 4 && a.data_len == 512);
+    n = make_atr(128, 4u * 128u, 100);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK && a.sectors == 5 && a.data_len == 612);
+    CHECK(sally_atr_read(&a, 5, sec, &len) == 0 && len == 128 && sec[0] == 4 && sec[99] == 4 && sec[100] == 0);
+
+    /* Errors, and no change to the result. */
+    memset(&a, 0x5A, sizeof a);
+    before = a;
+    n = make_atr(512, 64u * 512u, 0);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_EATR); /* sector size */
+    n = make_atr(128, 0, 0);
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_EEMPTY);
+    n = make_atr(128, 128, 0);
+    img[0] = 0x97;
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_EATR);
+    CHECK(sally_atr_parse(img, 15, &a) == SALLY_MEDIA_EATR);
+    CHECK(sally_atr_parse(img, 0, &a) == SALLY_MEDIA_EEMPTY);
+    CHECK(sally_atr_parse(NULL, 20, &a) == SALLY_MEDIA_EARG);
+    CHECK(sally_atr_parse(img, SALLY_QUOTA_ATR + 1u, &a) == SALLY_MEDIA_EQUOTA);
+    n = make_atr(128, 65536u * 128u, 0); /* 65536 sectors */
+    CHECK(sally_atr_parse(img, n, &a) == SALLY_MEDIA_EATR);
+    CHECK(memcmp(&a, &before, sizeof a) == 0);
+    CHECK(strlen(sally_media_error(SALLY_MEDIA_EATR)) > 0);
+}
+
+/* SR-01 smoke test of the ATR parser: random headers and lengths. Each
+ * sector that the parser gives must be inside the data. */
+static void test_atr_fuzz(void)
+{
+    unsigned iter, ok = 0;
+    for (iter = 0; iter < 20000; iter++) {
+        sally_atr a;
+        size_t n = 16u + next_rand() % 4000u, i;
+        for (i = 0; i < n; i++)
+            img[i] = (uint8_t)next_rand();
+        img[0] = 0x96;
+        img[1] = 0x02;
+        if (iter & 1) {
+            img[4] = (iter & 2) ? 0x80 : 0x00;
+            img[5] = (iter & 2) ? 0x00 : 0x01;
+            img[6] = 0;
+            img[3] = (uint8_t)(next_rand() % 2u);
+        }
+        if (sally_atr_parse(img, n, &a) == SALLY_MEDIA_OK) {
+            unsigned s, len = 0;
+            uint8_t sec[256];
+            ok++;
+            CHECK(a.data_len == n - 16u && a.sectors > 0);
+            for (s = 1; s <= a.sectors; s++)
+                CHECK(sally_atr_read(&a, s, sec, &len) == 0 && (len == 128 || len == 256));
+            CHECK(sally_atr_read(&a, a.sectors + 1u, sec, &len) != 0);
+        }
+    }
+    CHECK(ok > 0);
+}
+
 int main(int argc, char **argv)
 {
+    test_atr();
+    test_atr_fuzz();
     test_detect();
     test_xex_valid();
     test_xex_invalid();

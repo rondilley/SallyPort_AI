@@ -232,6 +232,9 @@ namespace {
 		gtia.SetScanlinesEnabled(false);
 		gtia.SetInterlaceEnabled(false);
 		gtia.SetOverscanMode(ATGTIAEmulator::kOverscanFull);
+		// PAL (v0.5): raw frame row y is scan line y, as on NTSC (src/Altirra/
+		// source/gtia.cpp: the extended PAL overscan moves the rows).
+		gtia.SetOverscanPALExtended(false);
 
 		// Every frame must reach the raw frame callback.
 		g_sim.SetFrameSkipEnabled(false);
@@ -245,6 +248,16 @@ namespace {
 		g_sim.SetCassetteSIOPatchEnabled(false);
 		g_sim.SetDeviceSIOPatchEnabled(false);
 		g_sim.SetDeviceCIOBurstTransfersEnabled(false);
+
+		// A disk title (v0.5, FR-13a): the SIO patch of the disk drive,
+		// as the SIO service of the ports (runtime/sp_sio.c, ARCHITECTURE
+		// section 12 settings parity). The same settings as /siopatch.
+		const char *sioPatch = getenv("SP_SIOPATCH");
+		if (sioPatch && sioPatch[0] == '1') {
+			g_sim.SetSIOPatchEnabled(true);
+			g_sim.SetDiskSIOPatchEnabled(true);
+			g_sim.SetDiskSIOOverrideDetectEnabled(false);
+		}
 
 		// The same power-on state as the core: zeroed RAM, no random values.
 		g_sim.SetMemoryClearMode(kATMemoryClearMode_Zero);

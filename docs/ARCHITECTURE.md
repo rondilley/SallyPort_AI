@@ -342,6 +342,10 @@ The two hash lists must agree. If they do not agree, the port stops with an erro
 - **One C function for each 256-byte page, not for each block.** The function `pg_XX` has a `switch` on the PC with one label for each translated instruction. A transfer to an address in the same page is a `goto`. A transfer to a different page returns to the dispatcher. No translated function calls a different translated function, thus AR-03 is satisfied.
 - **The boundary check.** After each instruction, the check `SP_GEN_STOP` returns to the dispatcher in four conditions: an NMI or an IRQ is pending, the CPU is halted, a WSYNC repoll is due, or the frame is complete. The dispatcher then does the same steps as the interpreter loop. Thus interrupts occur at the same instruction boundary (FR-44).
 - **The bank key (AR-04) is always 0.** v0.2 supports only standard 8K and 16K cartridges, which have no banks.
+- **Banks from v0.5 (2026-12-20).** The bank key is not in the capture data. The translator uses the bank state that the hardware library has at run time:
+  - **XEGS cartridges (FR-12).** ROM bytes cannot change. Thus the tool translates each 8K bank of the image, not only the captured banks (the ROM scan). Page XX of bank K is the function `pgKkk_XX`, and the dispatcher selects it from the table `pgK_XX[b->cart_bank]`. The last bank at $A000 does not change. Thus a missed bank is not possible.
+  - **130XE extended RAM (FR-25c).** The extended banks are RAM. The guard for RAM code reads the opcode from the byte that the CPU sees (main RAM or the selected extended bank, the macro `SP_RAM`). A different opcode in a different bank is one more variant (FR-49). Thus a bank switch can cause a missed-code stop, but not an incorrect result.
+  - The capture database file of a 130XE port has the suffix `-130xe`. The file format does not change.
 - **The guard for RAM code.** Each translated instruction in RAM compares the opcode in memory with the captured opcode. If they are different, the executable does the missed-code stop. From v0.4, a RAM address with more than one captured opcode gets one variant for each opcode (FR-49). A switch on the opcode in memory selects the variant. The operand bytes are read from memory at run time, so the guard compares only the opcode, and there are no page-version counters (FR-43).
 - **The ROM scan.** ROM bytes cannot change. Thus the tool translates an instruction at each ROM address, after the capture and the static flow. A data byte that the tool translates has no effect, because the CPU does not run it. Then only RAM code can cause a missed-code stop.
 - **Why the ROM scan.** The owner found the problem with Defender: a jump table got to ROM code at $B485, which the capture and the static flow did not find. The cost of the ROM scan is a larger generated C file (Defender: 26704 instructions, not 7633) and a longer compile.
@@ -396,6 +400,15 @@ A trap runs native code that changes the machine state (registers, memory, cycle
 
   When the INIT code ends, it goes to that trap, and the trap continues the load. After the last segment, the loader jumps to RUNAD. This copies the DOS loader behavior without a DOS disk.
 - **Serial bus mode (FR-32).** Some titles use their own serial code. For these titles, the SIOV trap is off. The hardware library then models the POKEY serial port, the PIA command line and a disk drive with its timing. The settings probe (section 9) selects the mode.
+
+**The v0.5 code (2026-12-20).** `runtime/sp_sio.c` is the SIOV service. The port tool, the harness and each output executable compile the same file.
+
+- It operates only when the PC is at SIOV, the OS ROM is mapped at $E400, and no interrupt is pending. After the service, the CPU does one RTS from SIOV. Thus the service costs the cycles of one RTS and no other time.
+- This is the behavior of the oracle disk SIO patch (Altirra 4.40, `siomanager.cpp` and `disk.cpp`, read as an oracle only). The service writes the same POKEY registers, OS variables, registers and flags as that patch. Drive 1 gives the read, status, put and write commands. Put and write give status $90 (the disk is read-only). A sector that is not on the disk gives NAK ($8B). A different device gives a timeout ($8A).
+- The v0.5 entry gate measurement of the atari800 timing is not necessary: Altirra is the arbiter (section 12), and its patch has zero emulated time.
+- The disk is write-protected: the port does not change the image. The oracle runs with `/bootro`, thus a write gives status $90 on the two sides.
+- The status command gives the state of the oracle drive: the FDC status ($DF after a cold reset, $FF after a good read, $BF after a write), the error flag of the last command, and the motor bit. A read or a write starts the motor, and it stops after 3.06 s. Karateka shows the status bytes on its title screen. Thus TC-03 found a difference when the FDC status was always $FF.
+- Not modeled: the serial SIO path of Altirra when the I flag is set or when the buffer is on TIMFLG. Also, the motor stops on an exact cycle, but Altirra stops it on a line boundary. Section 19 keeps these as open questions.
 
 **The v0.2 code (2026-12-07).** The owner told Claude to port Joust, which the corpus has only as XEX and ATR files. Thus the XEX loader (FR-11, FR-33) is in v0.2, before the v0.3 milestone. `runtime/sp_xex.c` has the loader. The port tool (with the interpreter) and each output executable (with translated code) compile the same file.
 
@@ -632,15 +645,29 @@ For a translated executable, the harness reads the frame hashes and memory hashe
 
 **RANDOM values.** atari800 7.2.1 calculates RANDOM from its own horizontal position, which is 1 or 2 cycles different from the hardware cycle. For a compare, the harness records each RANDOM value that the atari800 CPU reads, and the core CPU gets the same values. On Linux, the linker flag `--wrap=POKEY_GetByte` makes the record. zig 0.17.1 for Windows does not support it, so for a Windows target `harness/oracle/wrap_symbol.cmake` renames the symbol in a copy of `libatari800.a` in the build folder (with `objcopy`). The result is the same as `--wrap`, and atari800 does not change.
 
+**atari800 modes from v0.5.** `sp_oracle` has `--atr`, `--xe` and `--pal`, and `--cart` accepts the XEGS CART types (with `--xl`). For `--atr`, atari800 attaches the disk as read-only and uses its own SIO patch (an ESC instruction at SIOV), with the H:, P: and R: patches off. The ESC opcode uses 2 cycles and the SIO service of the ports uses none, thus a wrapper on `SIO_Handler` (as for RANDOM) removes the 2 cycles.
+
+The fixed configuration `harness/probe/oracle.cfg` turns off the disk LED and the sector counter, because atari800 draws them in the screen buffer. Known differences of the atari800 SIO patch: it writes CDEVIC, CCOMND, CAUX1 and CAUX2, and its status command gives other bytes than the Altirra drive. The ports follow Altirra (section 7).
+
+**Trace build.** If the folder `third_party/cache/build-libatari800-trace` is available (atari800 with a larger CPU history), CMake also builds `sp_oracle_trace`. It compares the two instruction streams (PC and beam position) and gives the first difference. The `SP_TR_*` environment variables select more logs. Use it for diagnosis only.
+
 **Altirra arbiter.** `tools/altirra_build.py` builds Altirra 4.40 for Windows from the pinned source package. It adds one debugger command, `.sp_run` (`harness/altirra/sp_hook.inc`), and a RANDOM log. The build stays in `third_party/cache/`, which git ignores. It does not link into the port tool, the runtime or an output. The harness uses the official Windows Altirra, which IR-02 lets it use, not AltirraSDL.
 
-The command does a cold reset with zeroed RAM and no accelerations (fast boot, floating-point and SIO patches off). It applies the input record at line 0 of each frame. It writes 240 row hashes for each frame in the TC-03 window. `harness/sp_rows` writes the same hashes for the core. It gets each RANDOM value from the Altirra log, for the same cause as with atari800.
+The command does a cold reset with zeroed RAM and no accelerations (fast boot, floating-point and SIO patches off).
+
+For a disk title, the environment variable `SP_SIOPATCH=1` sets the disk SIO patch on again, because each port uses the SIOV service (settings parity). For PAL, the extended PAL overscan is off, thus the row index is the scan line, as on NTSC. It applies the input record at line 0 of each frame. It writes 240 row hashes for each frame in the TC-03 window. `harness/sp_rows` writes the same hashes for the core. It gets each RANDOM value from the Altirra log, for the same cause as with atari800.
 
 `tools/altirra_compare.py` runs the two and compares the hashes. The two sides use the AltirraOS 800 kernel that the Altirra build assembles. The frame index of Altirra is the core frame index plus 1, because Altirra counts a frame at vertical blank.
 
 **Settings parity.** The harness sets the oracle to the same configuration as the port: machine model, region, OS image, BASIC condition, SIO patch mode and boot script. A test with different settings is not applicable (SUCCESS_CRITERIA section 4 item 4).
 
-**How it can be incorrect.** The oracle has its own defects. atari800 records Acid800 failures in WSYNC, DLI and POKEY timer tests. **Mitigation:** the oracle disagreement policy and the Altirra adapter.
+**How it can be incorrect.** The oracle has its own defects. atari800 records Acid800 failures in WSYNC, DLI and POKEY timer tests. The v0.5 traces found these approximations in atari800 7.2.1 (Altirra agrees with the core in each case):
+
+- It copies the bytes of a mode line in one block at the first draw of the line. It does not read each byte at its DMA cycle.
+- It does each instruction in one step, thus a write in the last cycle of an instruction can occur before a DMA cycle.
+- It runs full instructions to its NMI cycle and then starts the NMI. On line 248 it starts the VBI NMI at xpos 12 and adds the refresh cycles in one block.
+- It changes VCOUNT at cycle 114 and does not give $83 on the last line.
+- It does no playfield DMA on line 248 when the last mode line continues after line 247. **Mitigation:** the oracle disagreement policy and the Altirra adapter.
 
 ---
 

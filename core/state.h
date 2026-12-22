@@ -27,7 +27,7 @@
 
 #include "machine.h"
 
-#define SALLY_STATE_VERSION 1u
+#define SALLY_STATE_VERSION 2u
 
 /* Size of the snapshot of one machine, in bytes. */
 size_t sally_state_size(void);

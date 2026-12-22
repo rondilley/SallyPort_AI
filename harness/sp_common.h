@@ -12,6 +12,7 @@
 
 #include "machine.h"
 #include "media.h"
+#include "sp_sio.h"
 #include "sp_xex.h"
 
 /* Compare window: columns 24 to 359 of the 384-column buffer. atari800 does
@@ -56,6 +57,10 @@ int sp_write_xex_table(const sp_xex_img *xi, const char *path);
  * before the opcode fetch). Use it as the step function of
  * sally_machine_run_frame after sp_xex_start. */
 void sp_xex_step(sally_cpu *c, sally_bus *b);
+
+/* An ATR disk image (v0.5, FR-13a). The image stays in a static buffer;
+ * atr points into it. */
+int sp_load_atr(const char *path, sally_atr *atr);
 /* Input for frame f (events must be in frame order). */
 void sp_rec_input(const sp_rec *r, uint32_t f, sally_input *in);
 

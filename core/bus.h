@@ -42,8 +42,17 @@ typedef struct sally_bus_cycle {
 enum {
     SALLY_PAGE_RAM = 0, /* RAM: reads and writes */
     SALLY_PAGE_ROM = 1, /* ROM: reads; writes are ignored */
-    SALLY_PAGE_IO = 2   /* a hardware register page, or no device */
+    SALLY_PAGE_IO = 2,  /* a hardware register page, or no device */
+    SALLY_PAGE_XRAM = 3 /* 130XE: the extended memory bank of the CPU window */
 };
+
+/* 1 if a page of this kind is RAM for the CPU (main or extended). */
+#define SALLY_PAGE_IS_RAM(k) ((k) == SALLY_PAGE_RAM || (k) == SALLY_PAGE_XRAM)
+
+/* XEGS cartridges (FR-12): 8K banks; the largest supported image. */
+#define SALLY_XEGS_MAX_LEN 131072u
+/* 130XE extended memory (FR-25c): 4 banks of 16K. */
+#define SALLY_XRAM_LEN 65536u
 
 /* A device on a hardware register page ($D000 to $D7FF). The bus calls the
  * functions during the access cycle: b->cycle is the index of that cycle. */
@@ -153,6 +162,21 @@ struct sally_bus {
     const uint8_t *xl_basic; /* SALLY_BASIC_LEN bytes, or NULL (no BASIC) */
     const uint8_t *xl_cart;
     size_t xl_cart_len;
+
+    /* XEGS cartridge (FR-12), set by sally_bus_map_xegs. cart_banks 0: no
+     * banked cartridge. cart_bank: the 8K bank at $8000-$9FFF. cart_off 1:
+     * the cartridge is disabled (switchable types only). */
+    const uint8_t *cart_img;
+    size_t cart_img_len;
+    uint8_t cart_banks;
+    uint8_t cart_switchable;
+    uint8_t cart_bank;
+    uint8_t cart_off;
+
+    /* 130XE extended memory (FR-25c). xe 1: port B bits 2 to 5 control
+     * the window at $4000-$7FFF (sally_bus_set_portb). */
+    uint8_t xe;
+    uint8_t xram[SALLY_XRAM_LEN];
 };
 
 /* The flat map: 64 KB of RAM, cleared. Also clears the counter, the data bus
@@ -190,6 +214,37 @@ int sally_bus_map_xl(sally_bus *b, const uint8_t *os, size_t os_len, const uint8
 /* Sets the port B lines of the XL map and maps the pages again. No effect
  * on an 800 map. */
 void sally_bus_set_portb(sally_bus *b, uint8_t portb);
+
+/*
+ * An XEGS cartridge (FR-12). Call after sally_bus_map_800 or
+ * sally_bus_map_xl with no cartridge. len: 32K, 64K or 128K (4, 8 or 16
+ * banks of 8K). The last bank is at $A000-$BFFF, and the selected bank at
+ * $8000-$9FFF. The first selected bank is bank 0. switchable 1: bit 7 of a
+ * bank select disables the cartridge (CART types 33 to 35). Returns 0, or
+ * -1 with no change if the length is not correct.
+ */
+int sally_bus_map_xegs(sally_bus *b, const uint8_t *img, size_t len, int switchable);
+
+/* A CPU write to the cartridge control area $D500-$D5FF with an XEGS
+ * cartridge: selects the bank (and disables a switchable cartridge if bit
+ * 7 is 1). No effect with no XEGS cartridge. */
+void sally_bus_cart_write(sally_bus *b, uint8_t value);
+
+/* 1 if a cartridge ROM is at $A000-$BFFF (the RD5 line). */
+int sally_bus_cart_rd5(const sally_bus *b);
+
+/* The 130XE extended memory (FR-25c). Call after sally_bus_map_xl. */
+void sally_bus_enable_xe(sally_bus *b);
+
+/* The RAM byte at addr as the CPU sees it: main RAM, or the selected
+ * extended bank for a SALLY_PAGE_XRAM page. The page must be RAM. No bus
+ * cycle. For the guards of translated code. */
+static inline uint8_t sally_bus_ram_byte(const sally_bus *b, uint16_t addr)
+{
+    if (b->page_kind[addr >> 8] == SALLY_PAGE_XRAM)
+        return b->xram[(((unsigned)b->portb >> 2) & 3u) * 16384u + (addr & 0x3FFFu)];
+    return b->ram[addr];
+}
 
 /* Attaches a device to one hardware register page ($D0 to $D7). The device
  * gets all 256 addresses of the page. Returns 0, or -1 if the page is not

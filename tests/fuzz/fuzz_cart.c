@@ -1,5 +1,5 @@
 /* fuzz_cart.c - fuzz target for the cartridge parser (CART file and raw
- * 8K and 16K dumps) and the format detection (TC-20, SR-01). libFuzzer
+ * 8K and 16K dumps, and the XEGS types of v0.5) and the format detection (TC-20, SR-01). libFuzzer
  * calls LLVMFuzzerTestOneInput with each input; fuzz_replay.c calls it for
  * each file of a folder (the UBSan replay).
  *
@@ -15,7 +15,7 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
-static sally_cart cart; /* 16 KB: not on the stack */
+static sally_cart cart; /* 128 KB: not on the stack */
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -25,7 +25,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     e = sally_cart_parse(data, size, &cart);
     if (e != SALLY_MEDIA_OK)
         return 0;
-    if (!((cart.type == SALLY_CART_STD8 && cart.len == 8192u) || (cart.type == SALLY_CART_STD16 && cart.len == 16384u)))
+    if (cart.len == 0 || cart.len != sally_cart_type_len(cart.type))
         abort();
     skip = cart.had_header ? 16u : 0u;
     if (size != skip + cart.len || memcmp(cart.data, data + skip, cart.len) != 0)

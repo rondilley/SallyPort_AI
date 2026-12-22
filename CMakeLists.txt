@@ -51,7 +51,7 @@ target_link_libraries(sally_interp PUBLIC sally)
 target_compile_options(sally_interp PRIVATE ${SALLY_WARNINGS})
 
 # sally_media: image parsers (SR-01, SR-07). Links into the port tool.
-add_library(sally_media STATIC media/cart.c media/file.c media/xex.c media/report.c media/rec.c)
+add_library(sally_media STATIC media/cart.c media/file.c media/xex.c media/report.c media/rec.c media/atr.c)
 target_include_directories(sally_media PUBLIC media)
 target_compile_options(sally_media PRIVATE ${SALLY_WARNINGS})
 
@@ -172,7 +172,7 @@ target_link_libraries(test_media PRIVATE sally_media)
 target_compile_options(test_media PRIVATE ${SALLY_WARNINGS})
 add_test(NAME media COMMAND test_media)
 
-# v0.3 P9: fuzz targets for the CART and XEX parsers (TC-20). Only with
+# v0.3 P9: fuzz targets for the CART and XEX parsers (TC-20). v0.5: ATR. Only with
 # -DSALLY_FUZZ=ON; the runs are manual (1 hour each), not CTest.
 #   MSVC: libFuzzer with AddressSanitizer (fuzz_cart, fuzz_xex).
 #   clang (not zig): libFuzzer with AddressSanitizer and UBSan.
@@ -180,9 +180,9 @@ add_test(NAME media COMMAND test_media)
 #   inputs with UBSan in trap mode (MSVC has no UBSan).
 option(SALLY_FUZZ "Build the parser fuzz targets (TC-20)" OFF)
 if(SALLY_FUZZ)
-  foreach(_t cart xex)
+  foreach(_t cart xex atr)
     if(MSVC OR (CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT ZIG_EXE))
-      add_executable(fuzz_${_t} tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c)
+      add_executable(fuzz_${_t} tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c media/atr.c)
       target_include_directories(fuzz_${_t} PRIVATE media)
       target_compile_options(fuzz_${_t} PRIVATE ${SALLY_WARNINGS})
       if(MSVC)
@@ -194,7 +194,7 @@ if(SALLY_FUZZ)
       endif()
     endif()
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-      add_executable(fuzz_replay_${_t} tests/fuzz/fuzz_replay.c tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c)
+      add_executable(fuzz_replay_${_t} tests/fuzz/fuzz_replay.c tests/fuzz/fuzz_${_t}.c media/xex.c media/cart.c media/atr.c)
       target_include_directories(fuzz_replay_${_t} PRIVATE media)
       target_compile_options(fuzz_replay_${_t} PRIVATE ${SALLY_WARNINGS} -fsanitize=undefined -fsanitize-trap=undefined
                              -fno-sanitize-recover=all)
@@ -243,3 +243,16 @@ add_executable(test_xl tests/test_xl.c)
 target_link_libraries(test_xl PRIVATE sally_interp)
 target_compile_options(test_xl PRIVATE ${SALLY_WARNINGS})
 add_test(NAME xl COMMAND test_xl ${PROJECT_SOURCE_DIR}/third_party/cache/roms_from_atari800)
+
+# v0.5: XEGS cartridge banks (FR-12) and the 130XE extended memory (FR-25c).
+add_executable(test_xegs tests/test_xegs.c)
+target_link_libraries(test_xegs PRIVATE sally_interp)
+target_compile_options(test_xegs PRIVATE ${SALLY_WARNINGS})
+add_test(NAME xegs COMMAND test_xegs)
+
+# The SIOV service (FR-31, v0.5) on an ATR in memory.
+add_executable(test_sio tests/test_sio.c runtime/sp_sio.c)
+target_include_directories(test_sio PRIVATE runtime)
+target_link_libraries(test_sio PRIVATE sally_interp sally_media)
+target_compile_options(test_sio PRIVATE ${SALLY_WARNINGS})
+add_test(NAME sio COMMAND test_sio)

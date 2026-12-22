@@ -15,6 +15,8 @@ void sally_cpu_reset(sally_cpu *c, sally_bus *b)
     SP_RESET;
 }
 
+static void exec_op(sally_cpu *c, sally_bus *b);
+
 void sally_cpu_step(sally_cpu *c, sally_bus *b)
 {
     if (c->halted) {
@@ -36,6 +38,18 @@ void sally_cpu_step(sally_cpu *c, sally_bus *b)
         return;
     }
     SP_C_OPCODE;
+    exec_op(c, b);
+}
+
+void sally_cpu_step_as(sally_cpu *c, sally_bus *b, uint8_t op)
+{
+    SP_C_OPCODE;
+    c->op = op;
+    exec_op(c, b);
+}
+
+static void exec_op(sally_cpu *c, sally_bus *b)
+{
     switch (c->op) {
 #define SP_CASE(code, mnemonic, body)                                          \
     case code: {                                                               \

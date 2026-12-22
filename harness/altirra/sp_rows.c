@@ -4,8 +4,8 @@
  * hashes for each frame over the TC-03 window (frame buffer columns
  * 24-359), in the same layout as the Altirra .sp_run command.
  *
- * Usage: sp_rows --os FILE (--cart FILE | --xex FILE) --rec FILE --frames N
- *                --out FILE [--rnd-feed FILE] [--xl]
+ * Usage: sp_rows --os FILE (--cart FILE | --xex FILE | --atr FILE) --rec FILE
+ *                --frames N --out FILE [--rnd-feed FILE] [--xl] [--xe] [--pal]
  *        sp_rows --xex FILE --seg-out FILE
  *
  * --xex: a XEX title, loaded by the loader trap of the ports
@@ -14,6 +14,13 @@
  *
  * --xl: the XL/XE 64K model (FR-25b) with a 16K XL OS image and no BASIC,
  * as Altirra /hardware:800xl /memsize:64K /nobasic.
+ * --xe: the 130XE (FR-25c, v0.5), as Altirra /hardware:130xe
+ * /memsize:128K. Implies --xl.
+ * --pal: a PAL machine (FR-25c, v0.5), as Altirra /pal.
+ * --atr: a disk title (v0.5, FR-13a): the OS boots from the disk through
+ * the SIO service of the ports (runtime/sp_sio.c), as Altirra /disk with
+ * /siopatch.
+ * A CART file of an XEGS type (FR-12, v0.5) gets the XEGS banks.
  *
  * --rnd-feed: a RANDOM log from the Altirra oracle (lines "R <tick> <hex>").
  * Each RANDOM read of the core returns the next value from the log, so that
@@ -36,9 +43,10 @@
 static sally_machine m;
 static sp_rec rec;
 static sally_cart cart;
+static sally_atr disk;
 static sp_xex_img xi;
 static uint8_t os[SALLY_OS_XL_LEN];
-static int xl;
+static int xl, xe, pal;
 static sally_io_dev core_pokey;
 static int hold_option;
 
@@ -114,7 +122,7 @@ static void rows_step(sally_cpu *c, sally_bus *b)
 int main(int argc, char **argv)
 {
     const char *os_path = NULL, *cart_path = NULL, *rec_path = NULL, *out_path = NULL, *feed_path = NULL;
-    const char *xex_path = NULL, *seg_out = NULL;
+    const char *xex_path = NULL, *seg_out = NULL, *atr_path = NULL;
     unsigned long frames = 0, f;
     FILE *o;
     int i;
@@ -134,8 +142,14 @@ int main(int argc, char **argv)
             feed_path = argv[++i];
         else if (!strcmp(argv[i], "--xl"))
             xl = 1;
+        else if (!strcmp(argv[i], "--xe"))
+            xl = xe = 1;
+        else if (!strcmp(argv[i], "--pal"))
+            pal = 1;
         else if (!strcmp(argv[i], "--xex") && i + 1 < argc)
             xex_path = argv[++i];
+        else if (!strcmp(argv[i], "--atr") && i + 1 < argc)
+            atr_path = argv[++i];
         else if (!strcmp(argv[i], "--seg-out") && i + 1 < argc)
             seg_out = argv[++i];
         else {
@@ -150,8 +164,8 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (!os_path || (!cart_path == !xex_path) || !rec_path || !out_path || frames == 0) {
-        fprintf(stderr, "usage: sp_rows --os FILE (--cart FILE | --xex FILE) --rec FILE --frames N --out FILE [--rnd-feed FILE] [--xl]\n"
+    if (!os_path || (!!cart_path + !!xex_path + !!atr_path) != 1 || !rec_path || !out_path || frames == 0) {
+        fprintf(stderr, "usage: sp_rows --os FILE (--cart FILE | --xex FILE | --atr FILE) --rec FILE --frames N --out FILE [--rnd-feed FILE] [--xl] [--xe] [--pal]\n"
                         "       sp_rows --xex FILE --seg-out FILE\n");
         return 2;
     }
@@ -165,12 +179,24 @@ int main(int argc, char **argv)
     } else if (sp_load_os(os_path, os)) {
         return 1;
     }
-    if ((cart_path ? sp_load_cart(cart_path, &cart) : sp_load_xex(xex_path, &xi)) || sp_rec_load(rec_path, &rec))
+    if ((cart_path ? sp_load_cart(cart_path, &cart) : atr_path ? sp_load_atr(atr_path, &disk) : sp_load_xex(xex_path, &xi)) ||
+        sp_rec_load(rec_path, &rec))
         return 1;
-    if ((xl ? sally_machine_power_on_xl(&m, os, SALLY_OS_XL_LEN, NULL, 0, cart.data, cart.len, 0, sp_cpu_reset)
-            : sally_machine_power_on(&m, os, SALLY_OS_800_LEN, cart.data, cart.len, 0, sp_cpu_reset)) != 0) {
-        fprintf(stderr, "sp_rows: power-on failed\n");
-        return 1;
+    {
+        sally_machine_cfg cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.os = os;
+        cfg.os_len = xl ? SALLY_OS_XL_LEN : SALLY_OS_800_LEN;
+        cfg.cart = cart.len ? cart.data : NULL;
+        cfg.cart_len = cart.len;
+        cfg.cart_type = sally_xegs_len(cart.type, NULL) ? cart.type : 0u;
+        cfg.xl = xl;
+        cfg.xe = xe;
+        cfg.pal = pal;
+        if (sally_machine_power_on_cfg(&m, &cfg, sp_cpu_reset) != 0) {
+            fprintf(stderr, "sp_rows: power-on failed\n");
+            return 1;
+        }
     }
     if (feed_path) {
         sally_io_dev d;
@@ -196,6 +222,7 @@ int main(int argc, char **argv)
      * (rows_step). */
     hold_option = xl && (cart.len == 0 || cart.data[cart.len - 3] < 0x80u);
     sp_xex_start(&sp_xex_state, xi.data, xi.seg, xex_path ? xi.nseg : 0u);
+    sp_sio_start(&sp_sio_state, atr_path ? &disk : NULL);
     fprintf(o, "SPCORE1 %lu\n", frames);
     for (f = 0; f < frames; f++) {
         sally_input in;

@@ -35,7 +35,8 @@ typedef enum sally_media_err {
     SALLY_MEDIA_EARG,      /* incorrect argument */
     SALLY_MEDIA_EXEX,      /* XEX: bad header, a segment end before its start, or a cut segment */
     SALLY_MEDIA_ESEGS,     /* XEX: more segments than SALLY_XEX_MAX_SEGS */
-    SALLY_MEDIA_EREPORT    /* missed-code report: bad magic, version, length, field or check value */
+    SALLY_MEDIA_EREPORT,   /* missed-code report: bad magic, version, length, field or check value */
+    SALLY_MEDIA_EATR       /* ATR: bad header, more than 65535 sectors, or a sector size not supported */
 } sally_media_err;
 
 /* Image formats, detected from the content (FR-02). */
@@ -71,19 +72,56 @@ typedef struct sally_xex {
  * first. On an error, out is not complete. */
 sally_media_err sally_xex_parse(const uint8_t *img, size_t n, sally_xex *out);
 
-/* CART types (the CART file format of atari800 and Altirra). */
-enum { SALLY_CART_STD8 = 1, SALLY_CART_STD16 = 2 };
+/* CART types (the CART file format of atari800 and Altirra). v0.5 adds
+ * the XEGS types of FR-12: 12, 13, 14 (32K, 64K, 128K) and the switchable
+ * XEGS types 33, 34, 35 (the same sizes). An XEGS image needs a CART
+ * header: a raw dump of 32K or more does not tell the type. */
+enum {
+    SALLY_CART_STD8 = 1,
+    SALLY_CART_STD16 = 2,
+    SALLY_CART_XEGS32 = 12,
+    SALLY_CART_XEGS64 = 13,
+    SALLY_CART_XEGS128 = 14,
+    SALLY_CART_SWXEGS32 = 33,
+    SALLY_CART_SWXEGS64 = 34,
+    SALLY_CART_SWXEGS128 = 35
+};
+
+#define SALLY_CART_MAX_LEN 131072u
+
+/* The data length of a supported CART type, or 0 if not supported. */
+size_t sally_cart_type_len(unsigned type);
 
 typedef struct sally_cart {
-    uint8_t data[16384];
-    size_t len;          /* 8192 or 16384 */
-    unsigned type;       /* SALLY_CART_STD8 or SALLY_CART_STD16 */
+    uint8_t data[SALLY_CART_MAX_LEN];
+    size_t len;          /* the data length of the type */
+    unsigned type;       /* a SALLY_CART_ type */
     int had_header;      /* 1: a CART file, 0: a raw dump */
 } sally_cart;
 
 /* Parses a cartridge image in memory. n is checked against
  * SALLY_QUOTA_CART first. On an error, out is not changed. */
 sally_media_err sally_cart_parse(const uint8_t *img, size_t n, sally_cart *out);
+
+/* ATR disk image (media/atr.c). data points into the parsed image. */
+typedef struct sally_atr {
+    const uint8_t *data;
+    size_t data_len;       /* the file length after the header */
+    unsigned sector_size;  /* 128 or 256 */
+    unsigned sectors;      /* 1 to 65535 */
+    unsigned image_boot;   /* boot sectors kept as 128-byte slots in the file (3, or 0 with 256-byte slots) */
+    unsigned boot;         /* sectors with 128 bytes of data (the boot sectors, 3) */
+    int packed;            /* 256-byte slots, but the 3 boot sectors back to back */
+} sally_atr;
+
+/* Parses an ATR image in memory. n is checked against SALLY_QUOTA_ATR
+ * first. On an error, out is not changed. */
+sally_media_err sally_atr_parse(const uint8_t *img, size_t n, sally_atr *out);
+
+/* Copies sector s (1 to a->sectors) into buf (256 bytes or more), with
+ * zeros after the end of the file. *len gets 128 or 256. Returns 0, or -1
+ * if s is not on the disk. */
+int sally_atr_read(const sally_atr *a, unsigned s, uint8_t *buf, unsigned *len);
 
 /* Reads a whole file into buf (cap bytes). The size is checked against
  * quota before the read. *len gets the number of bytes. */

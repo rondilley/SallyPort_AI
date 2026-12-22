@@ -27,7 +27,8 @@ def main(exe):
             "cut.xex": bytes([0xFF, 0xFF, 0x00, 0x20, 0xFF, 0x20, 1, 2, 3]),
             "disk.atr": bytes([0x96, 0x02]) + bytes(14) + bytes(128 * 4),
             "tape.cas": b"FUJI" + bytes(12),
-            "sub/xegs.car": b"CART" + struct.pack(">II", 12, 0) + bytes(4) + bytes(32768),
+            # XEGS 256K (type 23): an XEGS class, but not a type of FR-12.
+            "sub/xegs.car": b"CART" + struct.pack(">II", 23, 0) + bytes(4) + bytes(262144),
             "odd $(touch pwned) 'q'.bin": bytes(5000),
             ".hidden.bin": bytes(8192),
         }
