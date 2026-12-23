@@ -2,7 +2,8 @@
  * android.h - the Android target of the port tool (FR-07, decision 22).
  *
  * The tool builds the generated C with the NDK compiler two times:
- *   - libmain.so: the game with SDL3, for the APK (arm64-v8a, API 26);
+ *   - libmain.so: the game with SDL3, for the APK (arm64-v8a, or armeabi-v7a
+ *     with --abi, decision 29; API 26);
  *   - verify: a headless program (SP_HEADLESS) for the device check TC-33.
  * Then it makes the APK with aapt2, aapt, zipalign and apksigner. The
  * parts that do not change from game to game (SDL3 for Android, the Java
@@ -13,6 +14,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* Selects the ABI ("arm64-v8a" or "armeabi-v7a"; NULL: arm64-v8a) and the
+ * device (adb serial number; NULL: the one USB device). Call it before the
+ * other functions. Returns 0, or -1 with the cause in why. */
+int sp_android_select(const char *abi, const char *serial, char *why, size_t cap);
+
+/* The selected ABI. */
+const char *sp_android_abi(void);
 
 /* 0 if the tool can build for Android, or -1 with the cause in why. */
 int sp_android_check(char *why, size_t cap);

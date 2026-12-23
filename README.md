@@ -50,7 +50,7 @@ The picture and the sound get better in stages. With enhancement off, the pictur
 | Item | Value |
 |------|-------|
 | Host OS | Windows 11 x86-64, Linux x86-64 |
-| Target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later), Android 8.0 or a newer version (arm64-v8a) |
+| Target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later), Android 8.0 or a newer version (arm64-v8a, or armeabi-v7a with `--abi`) |
 | Emulated machines | Atari 800 (48K), XL (64K), 130XE (128K), NTSC and PAL |
 | Window, input, audio | SDL3 |
 | Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. An APK also uses the clang of the Android NDK. |
@@ -249,6 +249,7 @@ Each executable contains translated game code. It is only for the owner of the g
 - v0.3: the owner removed the open items and closed the milestone (owner decision 23).
 - A1: the 5 reference cartridges pass TC-04 and TC-33, and the owner played them on the tablet (owner decision 24).
 - v0.4: 19 games have Linux ports that pass TC-04, with the same hashes as on Windows. 16 games have Android ports that pass TC-04 and TC-33. 13 of these games read the keyboard and have the Atari keyboard on the screen. The owner play test of the Android ports from XEX files and of the keyboard is open.
+- 32-bit Android (owner decision 29): `--abi armeabi-v7a` makes an APK for a device with 32-bit Android. Asteroids passes TC-04 and TC-33 on a projector with Android 14. Boulder Dash passes TC-04 and runs there. Ports of more games are in progress.
 - v0.4 gate: `sallyport batch` gives the TC-13 counts for each class. The batch of the 10 MVP reference titles passes TC-04 for each title. TC-03 and TC-04 pass on the titles with run-time code. The owner closed the milestone (owner decision 26).
 
 ## Legal

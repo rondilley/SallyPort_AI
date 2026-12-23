@@ -134,8 +134,9 @@ static float touch_aspect; /* width / height of the picture */
 #define SP_TOUCH_KEYBOARD 0
 #endif
 static int touch_code = -1; /* the Atari key that the touch keyboard holds down */
-/* FR-56a: the real devices, bit 0 a keyboard, bit 1 a game controller or joystick. */
-enum { DEV_KEYBOARD = 1, DEV_CONTROLLER = 2 };
+/* FR-56a: the real devices, bit 0 a keyboard, bit 1 a game controller or joystick.
+ * Bit 2: the device has no touchscreen (a TV or a projector, FR-56b). */
+enum { DEV_KEYBOARD = 1, DEV_CONTROLLER = 2, DEV_NO_TOUCH = 4 };
 static int touch_devs;
 
 /* A new layout for the output size, with the real devices. */
@@ -185,7 +186,26 @@ static int android_input_devices(void)
         (*env)->ExceptionClear(env);
         return 0;
     }
-    return bits & (DEV_KEYBOARD | DEV_CONTROLLER);
+    return bits & (DEV_KEYBOARD | DEV_CONTROLLER | DEV_NO_TOUCH);
+}
+
+/* FR-56b: with no touchscreen there is no exit button. Back (also on a TV
+ * remote) held for this time closes the game. Returns 1 to close it. */
+#define BACK_EXIT_NS 1500000000ull
+static int back_held(void)
+{
+    static uint64_t since;
+    int i, down = 0;
+    for (i = 0; i < (int)MAX_PADS; i++)
+        if (pads[i] != NULL && SDL_GetGamepadButton(pads[i], SDL_GAMEPAD_BUTTON_BACK))
+            down = 1;
+    if (!down) {
+        since = 0;
+        return 0;
+    }
+    if (since == 0)
+        since = SDL_GetTicksNS();
+    return SDL_GetTicksNS() - since >= BACK_EXIT_NS;
 }
 #endif
 _Static_assert((int)SP_TK_SHIFT == (int)SP_MOD_SHIFT && (int)SP_TK_CTRL == (int)SP_MOD_CTRL &&
@@ -800,10 +820,16 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
             next_dev_ns = SDL_GetTicksNS() + 250000000ull;
             if (devs != touch_devs) {
                 touch_devs = devs;
+                if (touch_devs & DEV_NO_TOUCH)
+                    touch_on = 0; /* FR-56b: the picture gets the full screen */
                 if (touch_on)
                     sp_touch_devices(&touch, touch_devs & DEV_KEYBOARD, touch_devs & DEV_CONTROLLER);
             }
         }
+#endif
+#ifdef SDL_PLATFORM_ANDROID
+        if ((touch_devs & DEV_NO_TOUCH) && back_held())
+            break;
 #endif
         if (paused || background || (!focused && pause_on_focus_loss)) {
             /* A pause stops the Atari frame clock (FR-55). */

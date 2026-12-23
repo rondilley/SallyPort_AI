@@ -78,7 +78,7 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-30 | Warnings | A build with each compiler that is available (zig cc, gcc, clang, MSVC). zig cc is the fallback. The gate fails only if no compiler is available. 0 warnings is the target, and a warning does not block (decision 17). | MVP |
 | TC-31 | Mismatch data | Each oracle mismatch writes the two frames, a difference image and the two machine states (OR-03). A test that forces a mismatch does a check of this. | MVP |
 | TC-32 | Single instruction source | The interpreter and the translator build from one micro-op definition (MR-01). An inspection does a check of this at v0.1. From v0.2, TC-04 also does a check of it at each port. | MVP v0.1 |
-| TC-33 | Android determinism | On the test tablet, the ARM64 `--verify` program of each port gives the same `all_hash` and `audio_hash` as the development emulator, for each TC-04 run. | A1 |
+| TC-33 | Android determinism | On the test device, the `--verify` program of each port (ARM64 on the tablet, 32-bit ARM on the projector, decision 29) gives the same `all_hash` and `audio_hash` as the development emulator, for each TC-04 run. | A1 |
 | TC-34 | Android play | The APK installs on the test tablet with adb. The owner plays it with the touch controls only, and the game runs at full speed with no audio interruptions that the owner can hear. | A1 |
 
 ---
@@ -107,7 +107,7 @@ Risk for BC-03: a batch port has only automatic capture. Missed-code stops (REQU
 | TC-22 | Local test `hygiene` | Repository | 0 files | Each test run |
 | TC-30 | Build with each available compiler | Source tree | One compiler or more builds. 0 warnings is the target | Each test run |
 | TC-31 | `tests/forced_mismatch` | Homebrew title with a changed frame | Files written | Each test run |
-| TC-33 | ARM64 `--verify` on the tablet with adb | MVP reference cartridges, recordings of TC-04 | Same hashes, 0 differences | Each Android port |
+| TC-33 | `--verify` on the tablet or the projector with adb | MVP reference cartridges, recordings of TC-04 | Same hashes, 0 differences | Each Android port |
 | TC-34 | Owner play session on the tablet | MVP reference cartridges | Owner reports that it operates | A1 gate |
 
 ---
@@ -122,7 +122,7 @@ Each requirement group maps to the criteria that prove it. A requirement with no
 | FR-02, FR-10 to FR-18 (formats) | TC-03, TC-05, TC-20, BC-03 |
 | FR-04 (cross-target build) | BC-05, TC-01 (Windows and Linux hashes agree) |
 | FR-05 (batch) | TC-05, TC-08, BC-03 |
-| FR-07, FR-56, FR-56a, FR-57, FR-58, NFR-09 (Android, decision 22) | TC-33, TC-34 |
+| FR-07, FR-56, FR-56a, FR-56b, FR-57, FR-58, NFR-09 (Android, decision 22) | TC-33, TC-34 |
 | FR-20 (CPU) | TC-02 |
 | FR-21 to FR-25c (chips, memory models) | TC-03, TC-06 |
 | FR-26 (determinism) | TC-01 |

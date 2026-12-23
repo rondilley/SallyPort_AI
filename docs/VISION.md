@@ -151,7 +151,7 @@ Plain statement of the first release: before the Beauty window, a SallyPort outp
 - **Not a decompiler.** SallyPort does not make readable source code of a game. Generated C is only an output of the build.
 - **Not a game modifier.** Logic, game level and timing do not change. Packs change only art and display smoothness. Cheats and trainers are out of scope.
 - **Not other Atari systems.** The 2600, 5200 and 7800 are out of scope.
-- **Not other host platforms in v1.** macOS and web output are out of scope for the arc. Android (arm64-v8a) is a target from decision 22 (2026-12-13), after v0.3.
+- **Not other host platforms in v1.** macOS and web output are out of scope for the arc. Android (arm64-v8a) is a target from decision 22 (2026-12-13), after v0.3. 32-bit Android (armeabi-v7a) is a target from decision 29 (2026-12-23).
 - **Not a GPU art generator.** SallyPort does not make art with AI models. Persons make the art in packs.
 
 ---

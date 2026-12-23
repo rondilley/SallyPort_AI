@@ -7,6 +7,8 @@ Run from the repository root:  python tools/build_android_deps.py
 Output folder: build/android/
   sdl3/libSDL3.a      SDL3 3.4.22 (third_party/manifest.toml, sdl3) as a
                       static library for arm64-v8a, minimum API level 26.
+  sdl3-armeabi-v7a/libSDL3.a
+                      the same for 32-bit devices (decision 29).
   classes.dex         the SDL3 Java classes (zlib license) and
                       org.sallyport.app.SallyActivity, compiled one time.
   debug.keystore      the local signing key. It is made one time and it
@@ -30,6 +32,8 @@ SDL_SRC = os.path.join(ROOT, "third_party", "cache", "SDL3-3.4.22")
 OUT = os.path.join(ROOT, "build", "android")
 JAVA_SRC = os.path.join(ROOT, "platform", "android")
 API = "26"
+# ABI, library folder (tool/android.c has the same names)
+ABIS = (("arm64-v8a", "sdl3"), ("armeabi-v7a", "sdl3-armeabi-v7a"))
 PLATFORM = "android-34"
 BUILD_TOOLS = "34.0.0"
 EXE = ".exe" if os.name == "nt" else ""
@@ -82,16 +86,16 @@ def run(cmd, **kw):
         fail("command failed (%d)" % r.returncode)
 
 
-def build_sdl(ndk):
-    lib = os.path.join(OUT, "sdl3", "libSDL3.a")
+def build_sdl(ndk, abi, folder):
+    lib = os.path.join(OUT, folder, "libSDL3.a")
     if os.path.isfile(lib):
         print("SDL3 for Android: %s (already built)" % lib)
         return
     cmake, ninja = find_tool("cmake"), find_tool("ninja")
-    bdir = os.path.join(OUT, "sdl3-build")
+    bdir = os.path.join(OUT, folder + "-build")
     run([cmake, "-S", SDL_SRC, "-B", bdir, "-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + ninja,
          "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(ndk, "build", "cmake", "android.toolchain.cmake"),
-         "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-" + API, "-DCMAKE_BUILD_TYPE=Release",
+         "-DANDROID_ABI=" + abi, "-DANDROID_PLATFORM=android-" + API, "-DCMAKE_BUILD_TYPE=Release",
          "-DSDL_SHARED=OFF", "-DSDL_STATIC=ON", "-DSDL_STATIC_PIC=ON", "-DSDL_TEST_LIBRARY=OFF",
          "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_VULKAN=OFF", "-DSDL_CAMERA=OFF"])
     run([cmake, "--build", bdir])
@@ -137,7 +141,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     sdk, ndk, jar, bt, javac, keytool = sdk_paths()
     print("SDK %s\nNDK %s" % (sdk, ndk))
-    build_sdl(ndk)
+    for abi, folder in ABIS:
+        build_sdl(ndk, abi, folder)
     build_dex(jar, bt, javac)
     make_key(keytool)
 

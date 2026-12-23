@@ -39,6 +39,44 @@
 #define TARGET_API "34"
 #define DEVICE_DIR "/data/local/tmp/sallyport"
 
+/* The ABIs (decision 22, decision 29). sdl3: the folder in build/android. */
+static const struct abi_def {
+    const char *name, *triple, *sdl3;
+} abis[] = {{"arm64-v8a", "aarch64-linux-android", "sdl3"},
+            {"armeabi-v7a", "armv7a-linux-androideabi", "sdl3-armeabi-v7a"}};
+static const struct abi_def *abi_sel = &abis[0];
+static char adb_device[80] = "-d"; /* the adb option that selects the device */
+
+int sp_android_select(const char *abi, const char *serial, char *why, size_t cap)
+{
+    size_t i;
+    if (abi != NULL) {
+        for (i = 0; i < sizeof abis / sizeof abis[0]; i++)
+            if (strcmp(abi, abis[i].name) == 0)
+                break;
+        if (i == sizeof abis / sizeof abis[0]) {
+            snprintf(why, cap, "--abi must be arm64-v8a or armeabi-v7a");
+            return -1;
+        }
+        abi_sel = &abis[i];
+    }
+    if (serial != NULL) {
+        /* The serial goes into a command line: only safe characters. */
+        size_t n = strspn(serial, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-");
+        if (n == 0 || n > 64 || serial[n] != 0 || serial[0] == '-') {
+            snprintf(why, cap, "--serial is not an adb serial number");
+            return -1;
+        }
+        snprintf(adb_device, sizeof adb_device, "-s %s", serial);
+    }
+    return 0;
+}
+
+const char *sp_android_abi(void)
+{
+    return abi_sel->name;
+}
+
 int sp_android_check(char *why, size_t cap)
 {
 #if !defined(SP_ANDROID_SDK) || !defined(SP_ANDROID_NDK)
@@ -46,7 +84,9 @@ int sp_android_check(char *why, size_t cap)
     return -1;
 #else
     FILE *f;
-    f = fopen(SP_SRC_DIR "/build/android/sdl3/libSDL3.a", "rb");
+    char lib[CAP];
+    snprintf(lib, sizeof lib, "%s/build/android/%s/libSDL3.a", SP_SRC_DIR, abi_sel->sdl3);
+    f = fopen(lib, "rb");
     if (f == NULL) {
         snprintf(why, cap, "build/android is not complete: run python tools/build_android_deps.py");
         return -1;
@@ -165,7 +205,7 @@ static int ndk_compile(const char *gen_c, const char *rsp, const char *out, int 
     int rc;
     if (f == NULL)
         return -1;
-    fprintf(f, "--target=aarch64-linux-android" API "\n-O2\n-std=c17\n");
+    fprintf(f, "--target=%s" API "\n-O2\n-std=c17\n", abi_sel->triple);
     fprintf(f, "-DSALLY_VERSION_STRING=\\\"%s\\\"\n", SP_SALLY_VERSION);
     rsp_arg(f, "-I" SP_SRC_DIR "/core");
     rsp_arg(f, "-I" SP_SRC_DIR "/runtime");
@@ -191,7 +231,8 @@ static int ndk_compile(const char *gen_c, const char *rsp, const char *out, int 
             rsp_arg(f, line);
         }
         fputs("-fPIC\n-shared\n-Wl,-soname,libmain.so\n-Wl,--whole-archive\n", f);
-        rsp_arg(f, SP_SRC_DIR "/build/android/sdl3/libSDL3.a");
+        snprintf(line, sizeof line, "%s/build/android/%s/libSDL3.a", SP_SRC_DIR, abi_sel->sdl3);
+        rsp_arg(f, line);
         fputs("-Wl,--no-whole-archive\n-lOpenSLES\n-ldl\n-llog\n-landroid\n-lGLESv1_CM\n-lGLESv2\n", f);
         /* SDL3 has C++ code (hidapi for game controllers): the static C++
          * runtime. --no-undefined: a missing symbol stops the build here, not
@@ -242,6 +283,7 @@ static int write_manifest(const char *path, const char *image_sha, const char *l
             "  <uses-feature android:glEsVersion=\"0x00020000\" />\n"
             "  <uses-feature android:name=\"android.hardware.touchscreen\" android:required=\"false\" />\n"
             "  <uses-feature android:name=\"android.hardware.gamepad\" android:required=\"false\" />\n"
+            "  <uses-feature android:name=\"android.software.leanback\" android:required=\"false\" />\n"
             "  <application android:label=\"%s\" android:hasCode=\"true\" android:extractNativeLibs=\"true\"\n"
             "      android:allowBackup=\"false\" android:hardwareAccelerated=\"true\"\n"
             "      android:theme=\"@android:style/Theme.Black.NoTitleBar.Fullscreen\">\n"
@@ -253,6 +295,7 @@ static int write_manifest(const char *path, const char *image_sha, const char *l
             "      <intent-filter>\n"
             "        <action android:name=\"android.intent.action.MAIN\" />\n"
             "        <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+            "        <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\" />\n"
             "      </intent-filter>\n"
             "    </activity>\n"
             "  </application>\n"
@@ -274,7 +317,7 @@ int sp_android_build(const char *gen_c, const char *work, const char *out_apk, c
     }
     snprintf(libdir, sizeof libdir, "%s/lib", apkdir);
     make_dir(libdir);
-    snprintf(libdir, sizeof libdir, "%s/lib/arm64-v8a", apkdir);
+    snprintf(libdir, sizeof libdir, "%s/lib/%s", apkdir, abi_sel->name);
     if (make_dir(libdir)) {
         fprintf(stderr, "sallyport: cannot make %s\n", libdir);
         return -1;
@@ -315,12 +358,12 @@ int sp_android_build(const char *gen_c, const char *work, const char *out_apk, c
     }
 #ifdef _WIN32
     snprintf(line, sizeof line, "cd /d \"%s\" && \"%s/build-tools/" SP_ANDROID_BUILD_TOOLS "/aapt" EXE
-             "\" add \"%s\" classes.dex lib/arm64-v8a/libmain.so",
-             apkdir, SP_ANDROID_SDK, base);
+             "\" add \"%s\" classes.dex lib/%s/libmain.so",
+             apkdir, SP_ANDROID_SDK, base, abi_sel->name);
 #else
     snprintf(line, sizeof line, "cd \"%s\" && \"%s/build-tools/" SP_ANDROID_BUILD_TOOLS "/aapt" EXE
-             "\" add \"%s\" classes.dex lib/arm64-v8a/libmain.so",
-             apkdir, SP_ANDROID_SDK, base);
+             "\" add \"%s\" classes.dex lib/%s/libmain.so",
+             apkdir, SP_ANDROID_SDK, base, abi_sel->name);
 #endif
     if (run(line, NULL, 0) != 0) {
         fprintf(stderr, "sallyport: aapt add failed\n");
@@ -347,7 +390,7 @@ int sp_android_build(const char *gen_c, const char *work, const char *out_apk, c
 
 static void adb_line(char *line, size_t cap, const char *args)
 {
-    snprintf(line, cap, "\"%s/platform-tools/adb" EXE "\" -d %s", SP_ANDROID_SDK, args);
+    snprintf(line, cap, "\"%s/platform-tools/adb" EXE "\" %s %s", SP_ANDROID_SDK, adb_device, args);
 }
 
 int sp_android_device_prepare(const char *work, const char *image_sha, char *why, size_t cap)

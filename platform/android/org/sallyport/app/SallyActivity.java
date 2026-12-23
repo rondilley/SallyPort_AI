@@ -14,6 +14,7 @@
  */
 package org.sallyport.app;
 
+import android.content.pm.PackageManager;
 import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.view.InputDevice;
@@ -21,11 +22,13 @@ import android.view.InputDevice;
 import org.libsdl.app.SDLActivity;
 
 public class SallyActivity extends SDLActivity implements InputManager.InputDeviceListener {
-    /* The same bits as DEV_KEYBOARD and DEV_CONTROLLER in sp_sdl.c. */
+    /* The same bits as the DEV_* bits in sp_sdl.c. */
     private static final int DEV_KEYBOARD = 1;
     private static final int DEV_CONTROLLER = 2;
+    private static final int DEV_NO_TOUCH = 4; /* no touchscreen: a TV or a projector */
 
     private static volatile int sDevices;
+    private static volatile boolean sNoTouch;
     private InputManager mInputManager;
 
     @Override
@@ -35,7 +38,7 @@ public class SallyActivity extends SDLActivity implements InputManager.InputDevi
 
     /* Called from the native thread (sp_sdl.c). */
     public static int sallyInputDevices() {
-        return sDevices;
+        return sDevices | (sNoTouch ? DEV_NO_TOUCH : 0);
     }
 
     /* A keyboard with letters. The buttons of the tablet (power, volume, the
@@ -74,6 +77,7 @@ public class SallyActivity extends SDLActivity implements InputManager.InputDevi
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sNoTouch = !getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
         updateDevices();
         super.onCreate(savedInstanceState);
         mInputManager = (InputManager) getSystemService(INPUT_SERVICE);

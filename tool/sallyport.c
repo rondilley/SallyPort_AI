@@ -7,6 +7,7 @@
  *                  [--os FILE] [--pal] [--rec FILE]... [--frames N]
  *                  [--random-runs K] [--seed S] [--no-rom-scan] [--no-verify]
  *                  [--device] [--no-keys] [--[no-]touch-keyboard]
+ *                  [--abi arm64-v8a|armeabi-v7a] [--serial ID]
  *
  * 1. Capture (FR-40, FR-46): the development emulator (libsally plus the
  *    interpreter, in this tool only) runs the image: attract mode, a
@@ -1799,7 +1800,7 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "OS               %s, sha256 %s%s\n", ri->os_override ? ri->os_path : os_pinned_name(), os_sha,
             ri->os_override ? " (override)" : "");
     fprintf(t, "BASIC            off\n");
-    fprintf(t, "target           %s %s%s\n", ri->target, strcmp(ri->target, "android") == 0 ? "arm64-v8a" : "x86-64",
+    fprintf(t, "target           %s %s%s\n", ri->target, strcmp(ri->target, "android") == 0 ? sp_android_abi() : "x86-64",
             ri->cross ? " (cross-target build, FR-04: TC-04 ran on a host build of the same C; the output was not run "
                         "on its target)" : "");
     fprintf(t, "keyboard use     %s\n", ri->key_text);
@@ -1878,7 +1879,8 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     json_str(j, ri->os_override ? ri->os_path : os_pinned_name());
     fprintf(j, ", \"sha256\": \"%s\", \"override\": %s},\n", os_sha, ri->os_override ? "true" : "false");
     fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-%s\",\n  \"cross_target\": %s,\n", ri->target,
-            strcmp(ri->target, "android") == 0 ? "arm64_v8a" : "x86_64", ri->cross ? "true" : "false");
+            strcmp(ri->target, "android") != 0 ? "x86_64"
+            : strcmp(sp_android_abi(), "arm64-v8a") == 0 ? "arm64_v8a" : "armeabi_v7a", ri->cross ? "true" : "false");
     fprintf(j, "  \"touch_keyboard\": %s,\n", ri->touch_keyboard ? "true" : "false");
     fprintf(j, "  \"keyboard\": {\"reads_keys\": %s, \"text\": ", keyuse.kinds ? "true" : "false");
     json_str(j, ri->key_text);
@@ -1953,6 +1955,8 @@ static int usage(void)
             "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT] [--device]\n"
             "                      [--no-keys] [--touch-keyboard] [--no-touch-keyboard]\n"
             "  --target android         an APK for arm64-v8a (FR-07); co-simulation uses a host build\n"
+            "  --abi armeabi-v7a        with --target android: an APK for a device with 32-bit Android\n"
+            "  --serial ID              with --device: the adb serial number of the device\n"
             "  --device                 with --target android: run each co-simulation run on the device\n"
             "                           that adb finds, and compare the hashes (TC-33)\n"
             "  --touch-keyboard, --no-touch-keyboard\n"
@@ -2814,7 +2818,7 @@ row:
 int main(int argc, char **argv)
 {
     const char *image = NULL, *out_arg = NULL, *os_path = NULL, *target = NULL, *resume_arg = NULL;
-    const char *list_arg = NULL;
+    const char *list_arg = NULL, *abi_arg = NULL, *serial_arg = NULL;
     static char list_image[PATH_CAP], list_rel[PATH_CAP];
     unsigned long list_index = 0;
     const char *user_rec[MAX_RUNS];
@@ -2896,6 +2900,10 @@ int main(int argc, char **argv)
             scan = 0;
         else if (!strcmp(argv[k], "--device"))
             device = 1;
+        else if (!strcmp(argv[k], "--abi") && k + 1 < argc)
+            abi_arg = argv[++k];
+        else if (!strcmp(argv[k], "--serial") && k + 1 < argc)
+            serial_arg = argv[++k];
         else if (!strcmp(argv[k], "--touch-keyboard"))
             touch_keyboard = 1;
         else if (!strcmp(argv[k], "--no-touch-keyboard"))
@@ -2925,9 +2933,15 @@ int main(int argc, char **argv)
     if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0 && strcmp(target, "android") != 0)
         return usage();
     android_target = strcmp(target, "android") == 0;
-    if ((device || touch_keyboard >= 0) && !android_target)
+    if ((device || touch_keyboard >= 0 || abi_arg != NULL) && !android_target)
+        return usage();
+    if (serial_arg != NULL && !device)
         return usage();
     if (android_target) {
+        if (sp_android_select(abi_arg, serial_arg, why, sizeof why) != 0) {
+            fprintf(stderr, "sallyport: %s\n", why);
+            return 2;
+        }
         if (sp_android_check(why, sizeof why) != 0) {
             fprintf(stderr, "sallyport: --target android: %s\n", why);
             return 2;

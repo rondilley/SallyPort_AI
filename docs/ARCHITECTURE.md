@@ -618,6 +618,8 @@ Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link 
 - The tool compiles the same generated C two times. zig cc makes a host executable for the co-simulation (TC-04). The NDK clang makes the ARM64 code, because SDL3 and the app must link the Android system libraries.
 - `libmain.so` holds the translated code, libsally, the runtime, the platform layer and a static SDL3. The interpreter is not on this link line (AR-07). `--no-undefined` stops the link if a symbol is missing.
 - A second ARM64 program has no window. With `--device`, the tool sends it to the device with adb and compares its hashes with the development emulator (TC-33). This does not show that the app itself starts.
+- `--abi armeabi-v7a` (decision 29) selects the 32-bit NDK target, the SDL3 library in `build/android/sdl3-armeabi-v7a/` and the `lib/` folder of the APK. The generated C is the same for the two ABIs. `--serial` selects the device for `--device`.
+- On a device with no touchscreen (FR-56b), `SallyActivity.java` sets the bit `DEV_NO_TOUCH`. Then `sp_sdl.c` does not draw the touch controls. The manifest also has the launcher category for TV devices.
 - The tool calls aapt2, zipalign and apksigner directly. It does not use Gradle. `tools/build_android_deps.py` builds SDL3, the Java classes and the local signing key one time. The script compiles the Java classes again each time that it runs. With `--target android`, the tool gives a warning if `SallyActivity.java` is newer than `build/android/classes.dex`, because the APK then does not have the change.
 - The package name comes from the image SHA-256, and the app name comes from the output file name. No string from the image goes into the manifest (invariant 6).
 - The app version is the SallyPort version (`project()` in `CMakeLists.txt`). The version code is the first number x 10000 + the second number x 100 + the third number, so 0.4.1 gives 401. Android installs an APK only if its version code is not lower than the code of the installed app.
@@ -849,7 +851,7 @@ sequenceDiagram
 | v0.1 Truth | Sections 2 to 5, 12. Hardware library and interpreter (the development emulator), headless. 800 48K NTSC. AltirraOS 800. The 5 standard cartridges match the oracle (TC-03 on the development emulator). Entry gate E1 to E5 | All other items |
 | v0.2 First native port | Section 6 for standard 8K/16K cartridges (capture and translation), sections 10 and 11, port command, register log, audio stage 1, the two OS targets. Output executable with the hardware library and no interpreter. Gate: TC-04 with 0 differences, TC-03 on the translated executable for the 5 cartridges, TC-14 link-line check | Other formats |
 | v0.3 XEX | XEX loader (section 7). Capture database (FR-48). `sallyport play` (FR-45). Missed-code stop and `--resume-capture` (FR-47). Section 13 batch. XL 64K | Self-modifying code, disks |
-| A1 Android | APK for arm64-v8a, touch controls, pause in the background, the check on the device (sections 10 and 11) | Other device types |
+| A1 Android | APK for arm64-v8a (and armeabi-v7a from decision 29), touch controls, pause in the background, the check on the device (sections 10 and 11) | Other device types |
 | v0.4 Self-modifying code | Operand-dynamic translation, variants, page-version guards (FR-43, FR-49). Corpus statistics of run-time code (TC-13) | Disks |
 | v0.5 | XEGS, SIOV trap, k-file ATR boot, 130XE, PAL | Serial bus mode |
 | v0.6 | Bootable ATR, serial bus mode | Tapes, BASIC |

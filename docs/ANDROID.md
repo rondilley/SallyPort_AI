@@ -9,14 +9,19 @@ The result is one APK for each game. The APK contains the translated game code a
 | Item | Value |
 |---|---|
 | Host | Linux x86-64, or Windows 11 x86-64 |
-| Device | Android 8.0 (API level 26) or a newer version, with an arm64-v8a processor |
+| Device | Android 8.0 (API level 26) or a newer version, for arm64-v8a, or for armeabi-v7a (32-bit) with the option `--abi armeabi-v7a` |
 | Connection | A USB cable that transmits data, and USB debugging |
 | Game image | A standard 8K or 16K cartridge, or an XEX file. You must own it. |
 | Disk space | Approximately 3 GB for the Android SDK and the NDK |
 
 Root access on the device is not necessary. Android Studio and Gradle are not necessary.
 
-The test device is a Samsung Galaxy Tab S10 Lite (SM-X400, Android 17). No test was done on a phone or on a different tablet.
+The test devices are:
+
+- a Samsung Galaxy Tab S10 Lite (SM-X400, Android 17, arm64-v8a)
+- a projector with Android 14 for TV devices (armeabi-v7a, 4 Cortex-A53 cores at 1.6 GHz, 1 GB of memory, no touchscreen)
+
+No test was done on a phone.
 
 ## 2. Prepare the computer (one time)
 
@@ -52,7 +57,7 @@ Do all steps from the root folder of the repository.
    python3 tools/build_android_deps.py
    ```
 
-   The output goes into `build/android/`: SDL3 for arm64-v8a, the Java classes and a signing key.
+   The output goes into `build/android/`: SDL3 for arm64-v8a and for armeabi-v7a, the Java classes and a signing key.
    After a change to `platform/android/` (for example after a pull), start the script again. It compiles the Java classes again, and it keeps SDL3 and the signing key.
 5. Configure the project with the SDK, and build the port tool again:
 
@@ -118,6 +123,8 @@ These checks do not start the app. Thus, always do section 5 also.
 | Option | Function |
 |---|---|
 | `--target android` | Makes an APK for arm64-v8a. |
+| `--abi armeabi-v7a` | Makes the APK for a device with 32-bit Android. To find the ABI of a device, use `adb shell getprop ro.product.cpu.abilist`. |
+| `--serial <id>` | With `--device`: selects the device by its adb serial number. It is necessary if two devices are connected. |
 | `--device` | Runs each check on the device that adb finds. Without it, the tool makes the APK with no device connected. |
 | `--touch-keyboard`, `--no-touch-keyboard` | Gives the game a KEYS button, which opens an Atari keyboard, or removes it. With no option, the tool gives it to each game that reads the keyboard (section 7). |
 | `--no-keys` | No key presses in the capture. The port is faster, but a key can then stop the game. |
@@ -188,6 +195,20 @@ You can connect a keyboard or a game controller to the device with USB or Blueto
 - The console keys and [X] stay.
 - You can connect or disconnect a device during the game. The controls change in less than one second.
 
+### A TV or a projector
+
+A device with no touchscreen shows no touch controls (FR-56b). The picture uses the full screen. Use the remote or a game controller:
+
+| Remote | Controller | Function |
+|---|---|---|
+| Arrows | D-pad or left stick | Joystick |
+| Center | A | Fire button |
+| Menu | Start | START |
+| Back | Back | SELECT |
+| Back, held for 1.5 seconds | Back, held for 1.5 seconds | Closes the game |
+
+### The touch keyboard and the background
+
 When the keyboard is open, the picture becomes smaller, so the keys do not cover it. Shift and Ctrl stay on after a tap, until the next key.
 
 The game and the sound pause when the app goes to the background.
@@ -243,7 +264,7 @@ If a game gets to code that the tool did not capture, it shows a message and sto
 
 3. Install the new APK.
 
-No test of this procedure was done with a report from a device. The message shows the path that the app used.
+On the projector, the stop, the message and `adb pull` operated (2026-12-23). No port was done with a report from a device. The message shows the path that the app used.
 
 You can also play the game on the computer to add code before the port. The session goes into the capture database of the output folder, and the next port uses it:
 
@@ -262,9 +283,9 @@ build/zig-linux-release/tool/sallyport play "<image>" --out build/ports-android-
 | `adb devices` shows no device | Make sure that USB debugging is on and that Auto Blocker is off. Then use a different cable. Some cables transmit no data. |
 | `adb devices` shows `unauthorized` | Unlock the device and accept the question about this computer. |
 | `adb devices` shows `no permissions` | On Ubuntu, install the package `android-sdk-platform-tools-common`. Then disconnect the cable and connect it again. |
-| `adb found no device` during a port | Connect one device with USB. The tool uses only a USB device, and it stops if it finds more than one. |
+| `adb found no device` during a port | Connect one device with USB. With no `--serial` option, the tool uses only a USB device, and it stops if it finds more than one. |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | The app on the device has a different signing key. Remove the app, then install the APK. |
-| `INSTALL_FAILED_NO_MATCHING_ABIS` | The device does not have an arm64-v8a processor. SallyPort does not support it. |
+| `INSTALL_FAILED_NO_MATCHING_ABIS` | The ABI of the APK is not correct for the device. If the device has 32-bit Android, port the game again with `--abi armeabi-v7a`. |
 | The report shows `FAIL` for a check | Do not install the APK. Read the line of the run that is not `same` in `<game>.apk.report.txt`. |
 | The app closes immediately | Start `adb logcat -d` and look for `dlopen failed` or `FATAL`. |
 
@@ -286,7 +307,20 @@ The `build/android/` folder of one OS does not operate on the other OS. If you m
 
 The touch keyboard and the new button layout of 2026-12-14 were not built on Windows at this time.
 
-## 10. Games on the test tablet
+## 10. Games on the projector
+
+On 2026-12-23, these games operated on the projector (`--abi armeabi-v7a`):
+
+| Game | TC-04 | TC-33 on the projector | Speed with no input |
+|---|---|---|---|
+| Asteroids | pass, 11 runs | pass, 11 runs | 60 frames each second |
+| Boulder Dash | pass, 11 runs | Only the short port: pass, 5 runs of 1800 frames | 60 frames each second |
+
+Each game uses approximately 80% of one core. Thus a heavier game can be too slow on this device. The speed during play was not measured. No full test of the remote was done.
+
+There is no touch keyboard on this device. Thus, for a game that reads the keyboard, connect a keyboard.
+
+## 11. Games on the test tablet
 
 On 2026-12-14, TC-04 and TC-33 gave a pass for each of these 16 games. Each game showed its picture on the SM-X400:
 
