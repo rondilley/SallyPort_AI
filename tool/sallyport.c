@@ -3,7 +3,7 @@
  * cartridges, and XEX files with a direct load (FR-11, FR-33) that put
  * all segments in RAM (ARCHITECTURE sections 6, 7, 11 and 16).
  *
- *   sallyport port IMAGE [--out FILE] [--target windows|linux|android]
+ *   sallyport port IMAGE [--out FILE] [--target windows|linux|macos|android]
  *                  [--os FILE] [--pal] [--rec FILE]... [--frames N]
  *                  [--random-runs K] [--seed S] [--no-rom-scan] [--no-verify]
  *                  [--device] [--no-keys] [--[no-]touch-keyboard]
@@ -1578,25 +1578,52 @@ static int run_cmd(const char *line)
     return SP_PCLOSE(p);
 }
 
-#ifdef _WIN32
-#define HOST_LINUX 0
+/* The OS of a desktop output (decision 30 added macOS). */
+typedef enum desk_os { OS_WINDOWS, OS_LINUX, OS_MACOS } desk_os;
+
+static const struct desk_def {
+    const char *name, *label, *triple, *arch, *arch_json, *exe;
+} desk[] = {{"windows", "Windows", "x86_64-windows-gnu", "x86-64", "x86_64", ".exe"},
+            {"linux", "Linux", "x86_64-linux-gnu.2.28", "x86-64", "x86_64", ""},
+            {"macos", "macOS", "aarch64-macos.11.0", "arm64", "arm64", ""}};
+
+#if defined(_WIN32)
+#define HOST_OS OS_WINDOWS
+#elif defined(__APPLE__)
+#define HOST_OS OS_MACOS
 #else
-#define HOST_LINUX 1
+#define HOST_OS OS_LINUX
 #endif
+
+/* The entry of desk for a --target name, or -1. */
+static int desk_find(const char *name)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof desk / sizeof desk[0]); i++)
+        if (strcmp(name, desk[i].name) == 0)
+            return i;
+    return -1;
+}
 
 /* libsally from source for a cross-target output (FR-04): the library of
  * the tool build is for the host. The interpreter is not in this list. */
 static const char *const cross_core_src[] = {"sally_version.c", "bus.c", "pia.c",     "antic.c", "gtia.c",
                                              "reglog.c",        "pokey.c", "machine.c", "state.c", NULL};
 
-static int compile(const char *gen_c, const char *out_exe, const char *rsp_path, int linux_target)
+static int compile(const char *gen_c, const char *out_exe, const char *rsp_path, desk_os os)
 {
-    int cross = linux_target != HOST_LINUX;
+    int cross = os != HOST_OS;
     static const char *const win_libs[] = {"-lsetupapi", "-lwinmm", "-limm32", "-lversion", "-lole32",
                                            "-loleaut32", "-lgdi32", "-luser32", "-lshell32", "-luuid",
                                            "-ladvapi32", "-lcfgmgr32", NULL};
     static const char *const linux_libs[] = {"-lm", "-lpthread", "-ldl", NULL};
-    const char *const *libs = linux_target ? linux_libs : win_libs;
+    /* The frameworks of libSDL3.a (sdl3.pc of the SDL3 build). */
+    static const char *const mac_libs[] = {
+        "-framework CoreMedia", "-framework CoreVideo", "-framework Cocoa", "-framework UniformTypeIdentifiers",
+        "-framework IOKit", "-framework ForceFeedback", "-framework Carbon", "-framework CoreAudio",
+        "-framework AudioToolbox", "-framework AVFoundation", "-framework Foundation", "-framework GameController",
+        "-framework Metal", "-framework QuartzCore", "-framework CoreHaptics", "-lobjc", NULL};
+    const char *const *libs = os == OS_WINDOWS ? win_libs : os == OS_LINUX ? linux_libs : mac_libs;
     const char *inputs[] = {SP_LIBSALLY, cross ? SP_SDL3_LIB_OTHER : SP_SDL3_LIB};
     char line[2048];
     FILE *f;
@@ -1613,7 +1640,7 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
         FILE *t = fopen(inputs[1], "rb");
         if (t == NULL) {
             fprintf(stderr, "sallyport: no SDL3 static library for the %s target at %s (FR-04). Build SDL3 for that "
-                            "target with zig cc first.\n", linux_target ? "Linux" : "Windows", inputs[1]);
+                            "target with zig cc first.\n", desk[os].label, inputs[1]);
             return -1;
         }
         fclose(t);
@@ -1621,7 +1648,7 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
     f = fopen(rsp_path, "w");
     if (f == NULL)
         return -1;
-    fprintf(f, "-target\n%s\n-O2\n-std=c17\n", linux_target ? "x86_64-linux-gnu.2.28" : "x86_64-windows-gnu");
+    fprintf(f, "-target\n%s\n-O2\n-std=c17\n", desk[os].triple);
     if (cross) {
         fprintf(f, "-DSALLY_VERSION_STRING=\\\"%s\\\"\n", SP_SALLY_VERSION);
         for (i = 0; cross_core_src[i]; i++) {
@@ -1647,9 +1674,15 @@ static int compile(const char *gen_c, const char *out_exe, const char *rsp_path,
     rsp_arg(f, SP_SRC_DIR "/platform/sp_touch.c");
     for (i = cross ? 1u : 0u; i < 2; i++)
         rsp_arg(f, inputs[i]);
+#ifdef SP_MACOS_SDK
+    if (os == OS_MACOS) { /* zig has libSystem, but not the Apple frameworks */
+        rsp_arg(f, "-F" SP_MACOS_SDK "/System/Library/Frameworks");
+        rsp_arg(f, "-L" SP_MACOS_SDK "/usr/lib");
+    }
+#endif
     for (i = 0; libs[i]; i++)
         fprintf(f, "%s\n", libs[i]);
-    if (!linux_target)
+    if (os == OS_WINDOWS)
         fputs("-Wl,--subsystem,windows\n", f);
     else
         fputs("-s\n", f); /* no debug data in the file (Windows puts it in a .pdb) */
@@ -1800,7 +1833,8 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     fprintf(t, "OS               %s, sha256 %s%s\n", ri->os_override ? ri->os_path : os_pinned_name(), os_sha,
             ri->os_override ? " (override)" : "");
     fprintf(t, "BASIC            off\n");
-    fprintf(t, "target           %s %s%s\n", ri->target, strcmp(ri->target, "android") == 0 ? sp_android_abi() : "x86-64",
+    fprintf(t, "target           %s %s%s\n", ri->target,
+            strcmp(ri->target, "android") == 0 ? sp_android_abi() : desk[desk_find(ri->target)].arch,
             ri->cross ? " (cross-target build, FR-04: TC-04 ran on a host build of the same C; the output was not run "
                         "on its target)" : "");
     fprintf(t, "keyboard use     %s\n", ri->key_text);
@@ -1879,7 +1913,7 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     json_str(j, ri->os_override ? ri->os_path : os_pinned_name());
     fprintf(j, ", \"sha256\": \"%s\", \"override\": %s},\n", os_sha, ri->os_override ? "true" : "false");
     fprintf(j, "  \"basic\": false,\n  \"target\": \"%s-%s\",\n  \"cross_target\": %s,\n", ri->target,
-            strcmp(ri->target, "android") != 0 ? "x86_64"
+            strcmp(ri->target, "android") != 0 ? desk[desk_find(ri->target)].arch_json
             : strcmp(sp_android_abi(), "arm64-v8a") == 0 ? "arm64_v8a" : "armeabi_v7a", ri->cross ? "true" : "false");
     fprintf(j, "  \"touch_keyboard\": %s,\n", ri->touch_keyboard ? "true" : "false");
     fprintf(j, "  \"keyboard\": {\"reads_keys\": %s, \"text\": ", keyuse.kinds ? "true" : "false");
@@ -1946,7 +1980,7 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
 static int usage(void)
 {
     fprintf(stderr,
-            "usage: sallyport port IMAGE [--out FILE] [--target windows|linux|android] [--os FILE] [--pal]\n"
+            "usage: sallyport port IMAGE [--out FILE] [--target windows|linux|macos|android] [--os FILE] [--pal]\n"
             "                      [--machine 800|xl|130xe]\n"
             "       sallyport machine IMAGE [--machine 800|xl|130xe] [--os FILE]   (the machine selection only)\n"
             "       sallyport --version   (print the version and stop)\n"
@@ -2824,7 +2858,8 @@ int main(int argc, char **argv)
     const char *user_rec[MAX_RUNS];
     unsigned nrec = 0, i, random_runs = 4;
     unsigned long frames = 18000, seed = 1;
-    int pal = 0, verify = 1, scan = 1, linux_target, os_override = 0, cosim_ok = 1;
+    int pal = 0, verify = 1, scan = 1, os_override = 0, cosim_ok = 1;
+    desk_os os = HOST_OS;
     int android_target, device = 0, device_ok = 1, touch_keyboard = -1; /* -1: the tool selects */
     int keys_on = 1;
     unsigned key_run = MAX_RUNS;
@@ -2923,16 +2958,19 @@ int main(int argc, char **argv)
         else
             return usage();
     }
-#ifdef _WIN32
     if (target == NULL)
-        target = "windows";
-#else
-    if (target == NULL)
-        target = "linux";
-#endif
-    if (strcmp(target, "windows") != 0 && strcmp(target, "linux") != 0 && strcmp(target, "android") != 0)
-        return usage();
+        target = desk[HOST_OS].name;
     android_target = strcmp(target, "android") == 0;
+    if (!android_target) {
+        if (desk_find(target) < 0)
+            return usage();
+        os = (desk_os)desk_find(target);
+        /* A macOS output needs the Apple SDK, and FR-04 has no macOS host. */
+        if (os != HOST_OS && (os == OS_MACOS || HOST_OS == OS_MACOS)) {
+            fprintf(stderr, "sallyport: --target %s is not available on a %s host\n", target, desk[HOST_OS].label);
+            return 2;
+        }
+    }
     if ((device || touch_keyboard >= 0 || abi_arg != NULL) && !android_target)
         return usage();
     if (serial_arg != NULL && !device)
@@ -2952,13 +2990,6 @@ int main(int argc, char **argv)
             warn("build/android/classes.dex is older than platform/android SallyActivity.java: the APK "
                  "does not have the change; run python tools/build_android_deps.py");
         /* The co-simulation uses a host executable of the same generated C. */
-#ifdef _WIN32
-        linux_target = 0;
-#else
-        linux_target = 1;
-#endif
-    } else {
-        linux_target = strcmp(target, "linux") == 0;
     }
     if (list_arg != NULL) {
         /* --image-list FILE --image-index N: the image path from a batch
@@ -2981,7 +3012,7 @@ int main(int argc, char **argv)
         }
     } else {
         char rel[96];
-        default_out(image, rel, sizeof rel, android_target ? ".apk" : linux_target ? "" : ".exe");
+        default_out(image, rel, sizeof rel, android_target ? ".apk" : desk[os].exe);
         if (make_abs(rel, out, sizeof out) != 0) {
             fprintf(stderr, "sallyport: the output path is too long\n");
             return 2;
@@ -3174,20 +3205,20 @@ int main(int argc, char **argv)
     if (generate(gen_c, pal))
         return 1;
     if (android_target) {
-        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, linux_target ? "" : ".exe");
-    } else if (linux_target != HOST_LINUX) {
+        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, desk[HOST_OS].exe);
+    } else if (os != HOST_OS) {
         /* FR-04: the output is for the other OS, so it cannot run here. The
          * co-simulation uses a host build of the same generated C, and the
          * report says that the output was not run on its target. */
         char rsp_x[PATH_CAP + 16];
-        snprintf(rsp_x, sizeof rsp_x, "%s/link-%s.rsp", work, linux_target ? "linux" : "windows");
-        if (compile(gen_c, out, rsp_x, linux_target))
+        snprintf(rsp_x, sizeof rsp_x, "%s/link-%s.rsp", work, desk[os].name);
+        if (compile(gen_c, out, rsp_x, os))
             return 1;
-        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, HOST_LINUX ? "" : ".exe");
+        snprintf(host_exe, sizeof host_exe, "%s/cosim%s", work, desk[HOST_OS].exe);
     } else {
         snprintf(host_exe, sizeof host_exe, "%s", out);
     }
-    if (compile(gen_c, host_exe, rsp, android_target ? linux_target : HOST_LINUX))
+    if (compile(gen_c, host_exe, rsp, HOST_OS))
         return 1;
     if (android_target) {
         char label[96];
@@ -3242,7 +3273,7 @@ int main(int argc, char **argv)
     ri.image_path = image;
     ri.out = out;
     ri.target = target;
-    ri.cross = !android_target && linux_target != HOST_LINUX;
+    ri.cross = !android_target && os != HOST_OS;
     ri.os_path = os_path;
     ri.pal = pal;
     ri.os_override = os_override;

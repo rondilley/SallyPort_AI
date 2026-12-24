@@ -58,6 +58,22 @@
       "displayName": "zig cc, target Linux x86-64 (glibc 2.28), optimized (Release), for ports and speed measurements",
       "inherits": "zig-linux",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "zig-macos",
+      "displayName": "zig cc, target macOS arm64 (11.0 or later), on a Mac",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/zig-toolchain.cmake",
+      "cacheVariables": {
+        "ZIG_TARGET": "aarch64-macos.11.0",
+        "Python3_ROOT_DIR": "${sourceDir}/third_party/cache/python"
+      }
+    },
+    {
+      "name": "zig-macos-release",
+      "displayName": "zig cc, target macOS arm64 (11.0 or later), optimized (Release), for ports and speed measurements",
+      "inherits": "zig-macos",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     }
   ],
   "buildPresets": [
@@ -68,7 +84,9 @@
     { "name": "zig-windows-release", "configurePreset": "zig-windows-release" },
     { "name": "msvc", "configurePreset": "msvc" },
     { "name": "zig-linux", "configurePreset": "zig-linux" },
-    { "name": "zig-linux-release", "configurePreset": "zig-linux-release" }
+    { "name": "zig-linux-release", "configurePreset": "zig-linux-release" },
+    { "name": "zig-macos", "configurePreset": "zig-macos" },
+    { "name": "zig-macos-release", "configurePreset": "zig-macos-release" }
   ],
   "testPresets": [
     { "name": "gcc", "configurePreset": "gcc", "output": { "outputOnFailure": true } },
@@ -78,6 +96,8 @@
     { "name": "zig-windows-release", "configurePreset": "zig-windows-release", "output": { "outputOnFailure": true } },
     { "name": "msvc", "configurePreset": "msvc", "output": { "outputOnFailure": true } },
     { "name": "zig-linux", "configurePreset": "zig-linux", "output": { "outputOnFailure": true } },
-    { "name": "zig-linux-release", "configurePreset": "zig-linux-release", "output": { "outputOnFailure": true } }
+    { "name": "zig-linux-release", "configurePreset": "zig-linux-release", "output": { "outputOnFailure": true } },
+    { "name": "zig-macos", "configurePreset": "zig-macos", "output": { "outputOnFailure": true } },
+    { "name": "zig-macos-release", "configurePreset": "zig-macos-release", "output": { "outputOnFailure": true } }
   ]
 }

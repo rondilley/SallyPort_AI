@@ -1,8 +1,8 @@
 # SallyPort
 
-SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64 or Linux x86-64. It also builds an Android app (APK) for arm64-v8a, with touch controls (`docs/ANDROID.md`).
+SallyPort is a porting tool for Atari 400/800/XL/XE games. You give it a game image that you own (cartridge, XEX, ATR disk, CAS tape or BASIC program). It builds one native executable for that game, for Windows 11 x86-64, Linux x86-64 or macOS on Apple Silicon. It also builds an Android app (APK) for arm64-v8a, with touch controls (`docs/ANDROID.md`).
 
-The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code, or ARM64 code on Android. The Atari chips run in a cycle-exact hardware library. The executable has no CPU interpreter and no ROM file.
+The executable opens a resizable window and plays the game with its original logic and timing. The game's 6502 code becomes native x86-64 code, or ARM64 code on macOS and Android. The Atari chips run in a cycle-exact hardware library. The executable has no CPU interpreter and no ROM file.
 
 The first name of the project was Recart. The owner changed the name to SallyPort on 2026-12-05 and moved the project to the folder `SallyPort_AI` on 2026-12-06.
 
@@ -29,7 +29,7 @@ The port tool runs the game in a development emulator (the hardware library plus
 
 Each executable contains these parts:
 
-- The native translation (C compiled to x86-64, or to ARM64 for Android) of all 6502 code that the port tool captured. There is no 6502 interpreter in the executable.
+- The native translation (C compiled to x86-64, or to ARM64 for macOS and Android) of all 6502 code that the port tool captured. There is no 6502 interpreter in the executable.
 - A cycle-exact hardware library in C (`libsally`): the bus, the cycle counter, the memory map, ANTIC, GTIA, POKEY and PIA. The translated code increases the cycle counter through this library on each bus access, so the timing is the same as on the original machine.
 - The unchanged game image, as data. The game can read its own bytes.
 - AltirraOS and Altirra BASIC, which are free replacements for the Atari OS and BASIC ROMs. The tool translates their code with the same procedure, and their images are also data.
@@ -49,8 +49,8 @@ The picture and the sound get better in stages. With enhancement off, the pictur
 
 | Item | Value |
 |------|-------|
-| Host OS | Windows 11 x86-64, Linux x86-64 |
-| Target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later), Android 8.0 or a newer version (arm64-v8a, or armeabi-v7a with `--abi`) |
+| Host OS | Windows 11 x86-64, Linux x86-64, macOS on Apple Silicon |
+| Target OS | Windows 11 x86-64, Linux x86-64 (glibc 2.28 or later), macOS 11.0 or a newer version (arm64), Android 8.0 or a newer version (arm64-v8a, or armeabi-v7a with `--abi`) |
 | Emulated machines | Atari 800 (48K), XL (64K), 130XE (128K), NTSC and PAL |
 | Window, input, audio | SDL3 |
 | Compiler | zig cc (bundled, pinned). Mandatory at port time, because it compiles the translated program. An APK also uses the clang of the Android NDK. |
@@ -66,6 +66,7 @@ The build uses CMake with a Makefiles generator, because the link-line check rea
 | `clang` | Linux | clang |
 | `zig-linux` | Linux or Windows (cross build) | zig cc, glibc 2.28 |
 | `zig-windows`, `zig-windows-release` | Windows (msys CMake) | zig cc |
+| `zig-macos`, `zig-macos-release` | macOS (Apple Silicon) | zig cc, macOS 11.0 |
 | `msvc` | Windows (Visual Studio developer shell, NMake) | MSVC cl |
 
 Use a `-release` preset for speed measurements (TC-10).
@@ -87,6 +88,16 @@ cmake --build --preset zig-windows
 ctest --preset zig-windows
 ```
 
+macOS, with zig cc. Xcode or the Command Line Tools must be there (`xcode-select --install`). `tools/setup_macos.sh` puts the pinned Python, CMake, zig and SDL3 into `third_party/cache/`, and builds SDL3. It installs nothing on the system:
+
+```
+sh tools/setup_macos.sh
+export PATH="$(ls -d "$PWD"/third_party/cache/cmake-*/CMake.app/Contents/bin):$PATH"
+cmake --preset zig-macos-release
+cmake --build --preset zig-macos-release
+ctest --preset zig-macos-release
+```
+
 Windows, with MSVC: run `vcvars64.bat`, then use the CMake of Visual Studio by its full path (`Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe` in the Visual Studio folder) with the `msvc` preset. If the msys CMake is first on PATH, it does not know the NMake generator.
 
 CTest runs these tests:
@@ -105,7 +116,7 @@ If the TC-02 data is not in the cache, the test reports SKIP, not a pass.
 These tools link the interpreter. None of them goes into an output.
 
 - `harness/sp_run`: runs the development emulator alone and gives the frame, RAM and audio hashes (TC-01) and the speed (TC-10).
-- `harness/oracle/sp_oracle`: compares the core with libatari800 frame by frame (TC-03). CMake builds it only if a libatari800 7.2.1 build with `-DNEW_CYCLE_EXACT` is in `third_party/cache/` (`build-libatari800-linux` or, for Windows, `build-libatari800`). The Windows build also must have `objcopy` (ARCHITECTURE section 12).
+- `harness/oracle/sp_oracle`: compares the core with libatari800 frame by frame (TC-03). CMake builds it only if a libatari800 7.2.1 build with `-DNEW_CYCLE_EXACT` is in `third_party/cache/` (`build-libatari800-linux` or, for Windows, `build-libatari800`). The Windows build also must have `objcopy` (ARCHITECTURE section 12). There is no macOS build.
 - `tools/v01_gate.py`: runs TC-01, TC-10 and TC-03 on the 5 reference cartridges (Asteroids, Galaxian, Gridrunner, Ant-Eater, Defender). The input records are in `tests/recordings/`:
 
 ```
@@ -123,7 +134,7 @@ The corpus scanner is `python -I tools/corpus_scan.py <ROM folder>`.
 
 ## Port a game
 
-The tool ports standard 8K and 16K cartridges, and XEX files that load into RAM. It also ports games with self-modifying code. The default target is the OS of the host. `--target windows`, `--target linux` and `--target android` select a different target. `sallyport --version` shows the version of the tool.
+The tool ports standard 8K and 16K cartridges, and XEX files that load into RAM. It also ports games with self-modifying code. The default target is the OS of the host. `--target windows`, `--target linux` and `--target android` select a different target. A macOS host makes macOS games only, and only a macOS host makes them (`--target macos`). `sallyport --version` shows the version of the tool.
 
 ### Port a game on Windows
 
@@ -159,11 +170,23 @@ Then port a game:
 build/zig-linux-release/tool/sallyport port <cartridge or XEX image> --out <folder>/game [--rec <input recording>]...
 ```
 
+### Port a game on macOS
+
+Do the macOS steps of "Quick start" one time. Then port a game:
+
+```
+build/zig-macos-release/tool/sallyport port <cartridge or XEX image> --out <folder>/game [--rec <input recording>]...
+```
+
+The game is one arm64 executable with an ad-hoc signature. It links only libraries and frameworks of macOS. Start it from Terminal or from Finder. It has no Apple Developer signature, so a different Mac can refuse a copy that came from the internet.
+
+A Mac keyboard has no Pause key, so F15 is the Atari Break key. A MacBook keyboard also has no Right Ctrl key and no F15 key. Thus the Atari Control and Break keys need an external keyboard there. If the F keys change the volume or the brightness, hold Fn.
+
 The tool makes the folder of `--out` and its parent folders if they are not there. `sallyport play --out` does the same.
 
 The executable links only libc, libm, libpthread and libdl. SDL3 loads X11 or Wayland, and ALSA, PulseAudio or PipeWire, when the executable starts.
 
-To look for missed code, `python3 -I tools/missed_code_check.py [game ...]` runs each executable for 108000 frames (30 minutes of game time) with 3 seeds of random input, with no window. The input has only joystick, fire and START. The default folder is `build/ports-linux/` on Linux and `build/ports/` on Windows.
+To look for missed code, `python3 -I tools/missed_code_check.py [game ...]` runs each executable for 108000 frames (30 minutes of game time) with 3 seeds of random input, with no window. The input has only joystick, fire and START. The default folder is `build/ports-linux/` on Linux, `build/ports-macos/` on macOS and `build/ports/` on Windows.
 
 To start a game in `build/ports-linux/` with a specified video driver, use `sh tools/play_wayland.sh <game>` or `sh tools/play_x11.sh <game>` (for example `sh tools/play_wayland.sh joust`). Other arguments go to the game. With no game name, the script lists the games.
 

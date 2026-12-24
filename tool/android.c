@@ -31,7 +31,11 @@
 #define SP_PCLOSE pclose
 #define EXE ""
 #define BAT ""
+#ifdef __APPLE__
+#define NDK_HOST "darwin-x86_64" /* also on arm64: the NDK has universal files there */
+#else
 #define NDK_HOST "linux-x86_64"
+#endif
 #endif
 
 #define CAP 1024u

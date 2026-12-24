@@ -5,7 +5,8 @@
 # Windows x86-64 and Linux x86-64 outputs, zig cc. SDL3 is a static build of
 # the pinned source (third_party/manifest.toml, sdl3) in SALLY_SDL3_DIR. From
 # v0.4 (FR-04) the tool also makes outputs for the other OS, with the SDL3
-# static build of that OS in SALLY_SDL3_OTHER_DIR.
+# static build of that OS in SALLY_SDL3_OTHER_DIR. On a Mac, the tool makes
+# macOS arm64 outputs only (decision 30), with the frameworks of the Apple SDK.
 
 if(NOT ZIG_EXE)
   return()
@@ -16,6 +17,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(_sally_sdl3_default "${PROJECT_SOURCE_DIR}/build/sdl3-zig-linux")
   set(_sally_sdl3_other "${PROJECT_SOURCE_DIR}/build/sdl3-zig-windows")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(_sally_sdl3_default "${PROJECT_SOURCE_DIR}/build/sdl3-macos")
+  set(_sally_sdl3_other "")
+  execute_process(COMMAND xcrun --sdk macosx --show-sdk-path OUTPUT_VARIABLE _sally_sdk
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  # The name with no version stays correct after an Xcode update.
+  get_filename_component(_sally_sdk_dir "${_sally_sdk}" DIRECTORY)
+  if(EXISTS "${_sally_sdk_dir}/MacOSX.sdk")
+    set(_sally_sdk "${_sally_sdk_dir}/MacOSX.sdk")
+  endif()
+  set(SALLY_MACOS_SDK "${_sally_sdk}" CACHE PATH "Apple macOS SDK folder")
+  if(NOT EXISTS "${SALLY_MACOS_SDK}/System/Library/Frameworks")
+    message(FATAL_ERROR "no Apple macOS SDK: install Xcode or run xcode-select --install")
+  endif()
 else()
   return()
 endif()
@@ -34,6 +49,15 @@ target_link_libraries(sallyport PRIVATE sally sally_interp sally_media ${SALLY_S
 if(WIN32)
   target_link_libraries(sallyport PRIVATE setupapi winmm imm32 version ole32 oleaut32 gdi32 user32 shell32
     uuid advapi32 cfgmgr32)
+elseif(APPLE)
+  # The frameworks of libSDL3.a, as in mac_libs of sallyport.c.
+  target_link_options(sallyport PRIVATE "-F${SALLY_MACOS_SDK}/System/Library/Frameworks" "-L${SALLY_MACOS_SDK}/usr/lib")
+  foreach(_fw CoreMedia CoreVideo Cocoa UniformTypeIdentifiers IOKit ForceFeedback Carbon CoreAudio AudioToolbox
+          AVFoundation Foundation GameController Metal QuartzCore CoreHaptics)
+    target_link_libraries(sallyport PRIVATE "-framework ${_fw}")
+  endforeach()
+  target_link_libraries(sallyport PRIVATE objc)
+  target_compile_definitions(sallyport PRIVATE "SP_MACOS_SDK=\"${SALLY_MACOS_SDK}\"")
 else()
   target_link_libraries(sallyport PRIVATE m pthread dl)
 endif()

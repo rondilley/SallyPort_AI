@@ -17,6 +17,10 @@ elseif(MSVC)
   # The libatari800 archive is a zig cc (MinGW) build, and wrap_symbol.cmake
   # uses the 'ar x' command, which lib.exe does not have. Use a zig preset.
   message(STATUS "sp_oracle: not built with MSVC (use a zig preset for TC-03)")
+elseif(APPLE)
+  # The Apple and zig Mach-O linkers have no --wrap, and wrap_symbol.cmake
+  # reads the object names of the Windows build.
+  message(STATUS "sp_oracle: not built on macOS (run TC-03 on Windows or Linux)")
 elseif(EXISTS "${SALLY_ATARI800_BUILD}/src/libatari800.a" AND EXISTS "${SALLY_ATARI800_SRC}/libatari800/libatari800.h")
   # atari800 RANDOM is not cycle-exact: record the RANDOM values of atari800
   # (sp_oracle.c) and give them to the core. The SIO patch wrap takes back

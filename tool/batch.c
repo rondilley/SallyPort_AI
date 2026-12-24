@@ -36,6 +36,9 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #define SP_MKDIR(p) mkdir((p), 0777)
 #define SP_POPEN popen
 #define SP_PCLOSE pclose
@@ -75,6 +78,13 @@ int sp_batch_self_path(const char *argv0, char *out, size_t cap)
     DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
     (void)argv0;
     return n == 0 || n >= cap ? -1 : 0;
+#elif defined(__APPLE__)
+    char raw[PATH_MAX], tmp[PATH_MAX];
+    uint32_t n = sizeof raw;
+    (void)argv0;
+    if (_NSGetExecutablePath(raw, &n) != 0 || realpath(raw, tmp) == NULL)
+        return -1;
+    return snprintf(out, cap, "%s", tmp) >= (int)cap ? -1 : 0;
 #else
     char tmp[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", tmp, sizeof tmp - 1u);

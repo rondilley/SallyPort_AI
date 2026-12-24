@@ -609,6 +609,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
     int running = 1, focused = 1, paused = 0, background = 0, rc = 0;
     int audio_stage1 = 1, crt = 0, scale = SCALE_ASPECT;
     bool fullscreen = false;
+    SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE;
     char win_title[256];
 
     host = h;
@@ -628,8 +629,13 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
 #ifdef SDL_PLATFORM_ANDROID
     fullscreen = true;
 #endif
+#ifdef SDL_PLATFORM_MACOS
+    /* Without this, macOS makes the picture at half size on a Retina display
+     * and stretches it, so the pixels are not sharp (FR-60). */
+    win_flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     if (!SDL_CreateWindowAndRenderer(win_title, (int)(VIEW_W * aspect * 3 + 0.5), VIEW_H * 3,
-                                     SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &win, &ren)) {
+                                     win_flags | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &win, &ren)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, SDL_GetError(), NULL);
         SDL_Quit();
         return 1;

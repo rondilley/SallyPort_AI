@@ -3,7 +3,8 @@
 #   cmake -S . -B build/zig-windows -G "Unix Makefiles" \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/zig-toolchain.cmake -DZIG_TARGET=x86_64-windows-gnu
 #
-# ZIG_TARGET: x86_64-windows-gnu or x86_64-linux-gnu.2.28 (glibc 2.28, IR-04).
+# ZIG_TARGET: x86_64-windows-gnu, x86_64-linux-gnu.2.28 (glibc 2.28, IR-04) or
+# aarch64-macos.11.0 (on a Mac only: the link needs the Apple SDK).
 # ZIG_EXE: path of zig; found on PATH or in third_party/cache/zig-* if not given.
 # The file writes wrapper scripts (cc, c++, ar, ranlib) in the build folder, because
 # CMake needs one program for each tool. The wrappers set the zig cache
@@ -30,10 +31,16 @@ if(ZIG_TARGET MATCHES "windows")
   set(CMAKE_SYSTEM_NAME Windows)
 elseif(ZIG_TARGET MATCHES "linux")
   set(CMAKE_SYSTEM_NAME Linux)
+elseif(ZIG_TARGET MATCHES "macos")
+  set(CMAKE_SYSTEM_NAME Darwin)
 else()
   message(FATAL_ERROR "ZIG_TARGET ${ZIG_TARGET} is not a SallyPort target")
 endif()
-set(CMAKE_SYSTEM_PROCESSOR x86_64)
+if(ZIG_TARGET MATCHES "^aarch64")
+  set(CMAKE_SYSTEM_PROCESSOR arm64)
+else()
+  set(CMAKE_SYSTEM_PROCESSOR x86_64)
+endif()
 
 # Also covers "cmake -P" on this file, which does not read CMakeLists.txt.
 include(${CMAKE_CURRENT_LIST_DIR}/sally_build_dir_guard.cmake)

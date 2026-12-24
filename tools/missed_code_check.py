@@ -77,7 +77,8 @@ def write_rec(path, seed, frames, hold):
 
 
 def default_ports():
-    return os.path.join(ROOT, "build", "ports" if os.name == "nt" else "ports-linux")
+    name = "ports" if os.name == "nt" else "ports-macos" if sys.platform == "darwin" else "ports-linux"
+    return os.path.join(ROOT, "build", name)
 
 
 def find_games(ports):

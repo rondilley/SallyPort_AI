@@ -47,7 +47,7 @@ The words "native executable" in this document mean a self-contained, per-game n
 
 ### 1.1 Port command
 
-- **FR-01 [MVP v0.2]** The tool MUST make a native executable from one image with one command, for example `sallyport port <image> --target windows|linux`. Origin: owner.
+- **FR-01 [MVP v0.2]** The tool MUST make a native executable from one image with one command, for example `sallyport port <image> --target windows|linux|macos`. Origin: owner. Decision 30 added macOS.
 - **FR-02 [MVP v0.1]** The tool MUST detect the image format from its content in this sequence: CART header, ATR signature $96 $02, CAS "FUJI" chunk, XEX header $FFFF, then raw cartridge size , not only from the file extension. Origin: research.
 - **FR-03 [MVP v0.2]** The tool MUST write a port report (text and JSON) for each port: image hash, detected format, machine model, OS selected, capture coverage (captured blocks, variants, known missed entries), co-simulation result, oracle result and each warning. Origin: VISION Bet 5.
 - **FR-04 [Scale v0.4]** The tool MUST build for the other OS target from each of the two hosts (Windows host to Linux output, and Linux host to Windows output). Origin: research.
@@ -166,6 +166,7 @@ In this section, "the core" is the hardware library plus the micro-op definition
 - **NFR-05 [MVP]** One executable SHOULD be less than 20 MB. Origin: owner usability.
 - **NFR-06 [MVP]** The Linux executable MUST run on the current Ubuntu LTS x86-64 desktop with X11 or Wayland. It MUST run with only the packages of a usual desktop installation. Origin: research. Owner decision 15 (2026-12-07) replaced Ubuntu 22.04 with the current LTS.
 - **NFR-07 [MVP]** The Windows executable MUST run on Windows 11 x86-64 with no runtime installs. Origin: owner.
+- **NFR-07a [macOS]** The macOS executable MUST run on macOS 11.0 or a newer version on Apple Silicon with no runtime installs. Origin: owner, decision 30.
 - **NFR-08 [Scale]** Audio and video MUST stay in sync for a 60-minute session with no drift correction artifacts that the user can hear. Origin: research.
 - **NFR-09 [Android]** The Android executable MUST run at full speed on the owner's test tablet (Samsung Galaxy Tab S10 Lite, SM-X400, Android 17). The minimum Android version is API level 26. Origin: owner, decision 22.
 
@@ -302,7 +303,8 @@ All milestones from v0.2 gate on the translated executable, not on the developme
 | Item | Reason | Re-entry point |
 |------|--------|----------------|
 | Atari 2600, 5200, 7800 | Owner | A new project |
-| macOS, web output | Not in the owner scope | After v1.0, owner decision |
+| Web output | Not in the owner scope | After v1.0, owner decision |
+| macOS on Intel, a macOS `.app` bundle, a cross build to or from macOS | Decision 30 | Owner decision |
 | Atari ROMs that the tool ships or downloads | Owner, copyright | Never |
 | Cheats, trainers, logic changes | Owner: the logic stays exact | Never |
 | AI-generated art | VISION 6 | Owner decision |

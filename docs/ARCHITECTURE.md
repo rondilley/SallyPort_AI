@@ -613,6 +613,14 @@ Each port writes a response file (`<out>.work/link.rsp`) for `zig cc`. The link 
 
 **Subsequent changes (v0.4).** The tool also builds on a Linux host. From v0.4 it makes a Windows or a Linux output on each of the two hosts (FR-04).
 
+**The macOS host and target (decision 30, 2026-12-23).** The tool builds on a Mac with Apple Silicon and makes arm64 executables for macOS 11.0 or a newer version.
+
+- `tools/build_sdl3_macos.sh` builds SDL3 with the Apple clang, because the macOS parts of SDL3 are Objective-C. zig cc compiles all other code and links the executable, as on the other hosts (IR-03).
+- zig supplies libSystem. The Apple frameworks come from the SDK of Xcode or of the Command Line Tools, so the link line has `-F` and `-L` paths into that SDK (`SALLY_MACOS_SDK`). Thus a port needs the SDK, and the other hosts cannot make a macOS output.
+- The zig linker puts an ad-hoc signature in the file. Apple Silicon does not start a file with no signature.
+- The window asks for a high pixel density. Without this, macOS stretches the picture on a Retina display.
+- The oracle `sp_oracle` (TC-03) does not build on macOS: the Mach-O linkers have no `--wrap`.
+
 **The Android target (A1, decision 22, 2026-12-13).** `tool/android.c` makes the APK. `docs/ANDROID.md` has the procedure for the user.
 
 - The tool compiles the same generated C two times. zig cc makes a host executable for the co-simulation (TC-04). The NDK clang makes the ARM64 code, because SDL3 and the app must link the Android system libraries.
