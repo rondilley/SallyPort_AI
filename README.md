@@ -221,12 +221,15 @@ The tool does these steps:
 1. It runs the game in the development emulator: attract mode, a scripted run, each input recording and 4 runs with seeded random input. Each run is 18000 frames (5 minutes of game time).
    - One more run presses each Atari key (FR-59).
    - If the game reads the keyboard, the tool does two more key runs. It also loads machine states that it saved during the runs, and from each state it presses each key. Thus a pause key or a quit key does not hide the code of the other keys.
-2. It translates each 6502 instruction that the runs found, and an instruction at each ROM address.
+   - The exploration plays from saved machine states, with 16 worker processes, to find the code of subsequent levels. It has a minimum of 6 cycles (the log calls each one a `round`) and a maximum of 16.
+2. It translates each 6502 instruction that the runs found, and an instruction at each ROM address. In RAM, it also translates code that the runs did not use but that the RAM bytes show. A guard makes sure that such code is correct before it runs.
 3. It compiles the C with zig cc into one executable.
 4. It runs the executable in its headless `--verify` mode for each run and for one more seeded run. It compares the hashes with the development emulator (TC-04).
 5. It writes the report `game.exe.report.txt` and `game.exe.report.json`. The work files (generated C, link response file, recordings, capture data) go into `game.exe.work/`.
 
-A port takes approximately 4 to 12 minutes. A port of a game that reads the keyboard is slower, because of the key runs. The batch mode does not press keys. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--machine 800|xl` (the machine model), `--resume-capture <report>` (continue after a missed-code stop), `--random-runs K`, `--seed S`, `--no-keys` (no key presses in the capture), `--no-rom-scan` and `--no-verify`.
+The time for a port with no exploration is approximately 4 to 12 minutes. A port of a game that reads the keyboard is slower, because of the key runs. The exploration adds more time: the full Android port of Bosconian took 63 minutes on the Windows computer (2026-12-23).
+
+The batch mode does not press keys. The tool uses the pinned AltirraOS 800 image and makes sure of its SHA-256. Options: `--pal` (PAL machine), `--os <file>` (a different OS image, which the report records), `--frames N`, `--machine 800|xl` (the machine model), `--resume-capture <report>` (continue after a missed-code stop), `--random-runs K`, `--seed S`, `--explore-rounds N` (the maximum number of exploration cycles, 0 for no exploration), `--no-keys` (no key presses in the capture), `--no-rom-scan` and `--no-verify`.
 
 ### Games that need the Atari OS
 
@@ -272,7 +275,10 @@ Each executable contains translated game code. It is only for the owner of the g
 - v0.3: the owner removed the open items and closed the milestone (owner decision 23).
 - A1: the 5 reference cartridges pass TC-04 and TC-33, and the owner played them on the tablet (owner decision 24).
 - v0.4: 19 games have Linux ports that pass TC-04, with the same hashes as on Windows. 16 games have Android ports that pass TC-04 and TC-33. 13 of these games read the keyboard and have the Atari keyboard on the screen. The owner play test of the Android ports from XEX files and of the keyboard is open.
-- 32-bit Android (owner decision 29): `--abi armeabi-v7a` makes an APK for a device with 32-bit Android. Asteroids passes TC-04 and TC-33 on a projector with Android 14. Boulder Dash passes TC-04 and runs there. Ports of more games are in progress.
+- 32-bit Android (owner decision 29): `--abi armeabi-v7a` makes an APK for a device with 32-bit Android. Asteroids passes TC-04 and TC-33 on a projector with Android 14. Boulder Dash passes TC-04 and runs there.
+- Projector games: 24 games are on the projector. In a test with player-like input on the PC, 21 of them pass, and Food Fight, Alley Cat and Beamrider stop on missed code. These ports do not have the exploration.
+- Bosconian (XEX, `--machine xl`): the Windows port and the arm64-v8a port have the exploration. Each port passes TC-04 and 96 of 96 player-like recordings on the PC. The arm64-v8a port also passes TC-33 on the tablet, 12 of 12 runs. The owner play test on the tablet and the TC-03 compare with Altirra are open.
+- macOS (owner decision 30): the exploration was not built on macOS or Linux at this time.
 - v0.4 gate: `sallyport batch` gives the TC-13 counts for each class. The batch of the 10 MVP reference titles passes TC-04 for each title. TC-03 and TC-04 pass on the titles with run-time code. The owner closed the milestone (owner decision 26).
 
 ## Legal

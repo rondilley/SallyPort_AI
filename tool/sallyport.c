@@ -476,6 +476,127 @@ static int ends_flow(uint8_t op)
     return op == 0x00 || op == 0x40 || op == 0x60 || op == 0x4C || op == 0x6C || is_kil(op);
 }
 
+/* RAM flow. A program can unpack different code into the same RAM at
+ * different times, so the RAM scan (one RAM state, after the attract run)
+ * does not see all of it. At intervals during each capture run, the tool
+ * follows the code from each RAM instruction that ran since the last
+ * interval, through the branches, jumps and calls that the run did not take,
+ * with the RAM bytes of that time. flow_op holds the opcodes that it finds.
+ * They become translations with the opcode guard of RAM code, thus a wrong
+ * guess (a data byte) has no effect on the result. */
+#define RAM_FLOW_FRAMES 30u
+static uint8_t flow_op[65536][32]; /* as opset, for code that did not run */
+static uint8_t step_on[65536], step_op[65536];
+static uint16_t step_list[65536];
+static unsigned step_n;
+/* Exploration: the new pairs since the last sample, to remove them after a crash. */
+#define EX_JOURNAL 4096u
+static uint32_t ex_journal[EX_JOURNAL];
+static unsigned ex_njournal;
+static unsigned long new_ops; /* count of (address, opcode) pairs that the capture found */
+static uint8_t patch_op[65536][32]; /* as flow_op: opcodes that code writes, see find_patch */
+
+static void ram_flow_start(void)
+{
+    memset(step_on, 0, sizeof step_on);
+    step_n = 0;
+}
+
+/* A program can write a constant over an instruction (LDA #op, STA there).
+ * From an immediate load at pc, this reads the row of immediate loads and
+ * stores, and gives each constant that goes to an absolute address to
+ * patch_op. If the constants make a JMP or JSR, *to gets its target. The
+ * merge uses patch_op only at the address of a known instruction. */
+#define PATCH_MAX 16u
+static unsigned find_patch(const sally_bus *b, uint16_t pc, uint16_t *to, unsigned cap)
+{
+    uint16_t at[PATCH_MAX];
+    uint8_t val[PATCH_MAX], reg[3] = {0, 0, 0}, op, v, hi;
+    int known[3] = {0, 0, 0};
+    unsigned n = 0, i, j, step, nto = 0;
+    for (step = 0; step < 4u * PATCH_MAX && n < PATCH_MAX; step++) {
+        int k;
+        if (peek(b, pc, &op) != 0 || peek(b, (uint16_t)(pc + 1), &v) != 0)
+            break;
+        k = op == 0xA9 || op == 0x8D || op == 0x85 ? 0 : op == 0xA2 || op == 0x8E || op == 0x86 ? 1 :
+            op == 0xA0 || op == 0x8C || op == 0x84 ? 2 : -1;
+        if (k < 0)
+            break;
+        if (op >= 0xA0) {
+            reg[k] = v;
+            known[k] = 1;
+        } else if ((op & 0x0Fu) >= 0x0Cu && known[k]) {
+            uint16_t t;
+            if (peek(b, (uint16_t)(pc + 2), &hi) != 0)
+                break;
+            t = (uint16_t)(v | (hi << 8));
+            if (t >= 0x200u && peek(b, t, &hi) == 0) {
+                at[n] = t;
+                val[n++] = reg[k];
+                patch_op[t][reg[k] >> 3] |= (uint8_t)(1u << (reg[k] & 7u));
+            }
+        }
+        pc = (uint16_t)(pc + op_len(op));
+    }
+    for (i = 0; i < n && nto < cap; i++) {
+        uint8_t t[2];
+        if (val[i] != 0x4C && val[i] != 0x20)
+            continue;
+        if (peek(b, (uint16_t)(at[i] + 1), &t[0]) != 0 || peek(b, (uint16_t)(at[i] + 2), &t[1]) != 0)
+            continue;
+        for (j = 0; j < n; j++)
+            if (at[j] == (uint16_t)(at[i] + 1) || at[j] == (uint16_t)(at[i] + 2))
+                t[(uint16_t)(at[j] - at[i]) - 1u] = val[j];
+        to[nto++] = (uint16_t)(t[0] | (t[1] << 8));
+    }
+    return nto;
+}
+
+static void ram_flow(const sally_bus *b)
+{
+    static uint8_t done[65536];
+    static uint16_t q[65536];
+    unsigned head = 0, tail = 0, i;
+    memset(done, 0, sizeof done);
+    for (i = 0; i < step_n; i++) {
+        uint16_t a = step_list[i];
+        uint8_t v;
+        step_on[a] = 0;
+        /* Only code that is still in RAM. */
+        if (peek(b, a, &v) == 0 && v == step_op[a]) {
+            done[a] = 1;
+            q[tail++] = a;
+        }
+    }
+    step_n = 0;
+    while (head != tail) {
+        uint16_t pc = q[head++], next[2u + 4u];
+        uint8_t op, lo, hi, v;
+        unsigned n = 0;
+        if (peek(b, pc, &op) != 0)
+            continue;
+        if (!ends_flow(op))
+            next[n++] = (uint16_t)(pc + op_len(op));
+        if (is_branch(op) && peek(b, (uint16_t)(pc + 1), &lo) == 0)
+            next[n++] = (uint16_t)(pc + 2 + (uint16_t)(int8_t)lo);
+        if (op == 0xA9 || op == 0xA2 || op == 0xA0)
+            n += find_patch(b, pc, next + n, 4u);
+        if ((op == 0x4C || op == 0x20) && peek(b, (uint16_t)(pc + 1), &lo) == 0 &&
+            peek(b, (uint16_t)(pc + 2), &hi) == 0)
+            next[n++] = (uint16_t)(lo | (hi << 8));
+        for (i = 0; i < n; i++) {
+            if (done[next[i]] || peek(b, next[i], &v) != 0)
+                continue;
+            done[next[i]] = 1;
+            flow_op[next[i]][v >> 3] |= (uint8_t)(1u << (v & 7u));
+            q[tail++] = next[i];
+        }
+    }
+}
+
+static uint8_t *data_read; /* exploration: RAM addresses that an instruction read, not its own bytes */
+static int changed_run; /* 1: the exploration changed a RAM value, so this is not a real run */
+
 static void capture_step(sally_cpu *c, sally_bus *b)
 {
     uint16_t pc0 = c->pc;
@@ -489,6 +610,16 @@ static void capture_step(sally_cpu *c, sally_bus *b)
         } else if (k == 1 && (xl_bank_page(pc0 >> 8u) || cart_bank_page(pc0 >> 8u))) {
             /* The ROM side of an XL bank page or an XEGS page: translated
              * from the OS image or the cartridge image. */
+        } else if (changed_run) {
+            /* Only a guarded translation, as from the RAM flow. */
+            if (k == 0) {
+                flow_op[pc0][op0 >> 3] |= (uint8_t)(1u << (op0 & 7u));
+                step_op[pc0] = op0;
+                if (!step_on[pc0]) {
+                    step_on[pc0] = 1;
+                    step_list[step_n++] = pc0;
+                }
+            }
         } else {
             unsigned j;
             if (!seen[pc0]) {
@@ -498,12 +629,24 @@ static void capture_step(sally_cpu *c, sally_bus *b)
             } else if (opcode[pc0] != op0) {
                 conflict[pc0] = 1;
             }
+            if (!((opset[pc0][op0 >> 3] >> (op0 & 7u)) & 1u)) {
+                new_ops++;
+                if (ex_njournal < EX_JOURNAL)
+                    ex_journal[ex_njournal++] = (uint32_t)pc0 << 8 | op0;
+            }
             opset[pc0][op0 >> 3] |= (uint8_t)(1u << (op0 & 7u));
             if (exec_count[pc0] != 0xFFFFFFFFu)
                 exec_count[pc0]++;
             for (j = 0; j < op_len(op0); j++) {
                 codebyte[(uint16_t)(pc0 + j)] = 1;
                 run_code[(uint16_t)(pc0 + j)] = 1;
+            }
+            if (k == 0) {
+                step_op[pc0] = op0;
+                if (!step_on[pc0]) {
+                    step_on[pc0] = 1;
+                    step_list[step_n++] = pc0;
+                }
             }
             if (k == 0 && !run_checked[pc0]) {
                 run_checked[pc0] = 1;
@@ -521,7 +664,11 @@ static void capture_step(sally_cpu *c, sally_bus *b)
             code_written[tbuf[i].addr] = 1;
             run_written[tbuf[i].addr] = 1;
         }
-    if (k < 0)
+    if (data_read != NULL && k >= 0 && !os_code_at(k, pc0))
+        for (i = 0; i < n; i++)
+            if (!tbuf[i].write && (uint16_t)(tbuf[i].addr - pc0) > 3u)
+                data_read[tbuf[i].addr] = 1;
+    if (k < 0 || changed_run)
         return;
     if ((uint8_t)(s0 - c->s) == 3u && op0 != 0x20) {
         indirect[c->pc] |= IND_INT; /* IRQ, NMI or BRK */
@@ -681,6 +828,7 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned p
     }
     sp_input_from_machine(&prev_in, &m);
     sp_keyuse_run(&keyuse);
+    ram_flow_start();
     for (f = f_first; f < f_first + frames; f++) {
         sally_rec_state st;
         sp_frame_in cur;
@@ -699,6 +847,8 @@ static int interp_run(sally_rec *r, int pal, int capture, int resume, unsigned p
         sp_keyuse_input(&keyuse, &cur);
         sp_input_apply(&m, &prev_in, &cur);
         sally_machine_run_frame(&m, run_step);
+        if (capture && (f + 1u) % RAM_FLOW_FRAMES == 0)
+            ram_flow(&m.bus);
         for (k = 0; k < alog.count; k++) {
             audio = fnv(audio, &steps[k].cycle, sizeof steps[k].cycle);
             audio = fnv(audio, &steps[k].level, 1);
@@ -777,6 +927,7 @@ static int key_branch_capture(unsigned points, uint32_t seed)
                 memset(run_code, 0, sizeof run_code);
                 memset(run_checked, 1, sizeof run_checked);
                 sp_keyuse_run(&keyuse);
+                ram_flow_start();
                 sp_input_from_machine(&prev_in, &m);
                 for (f = 0; f < SP_KEY_BRANCH_FRAMES && !m.cpu.halted; f++) {
                     sp_frame_in cur;
@@ -787,6 +938,7 @@ static int key_branch_capture(unsigned points, uint32_t seed)
                     sally_machine_run_frame(&m, run_step);
                     alog.count = 0;
                 }
+                ram_flow(&m.bus);
                 key_branches++;
             }
         }
@@ -987,6 +1139,630 @@ static int select_machine(const char *arg, const char *os_override_path)
     return 0;
 }
 
+/* ---- Exploration ----------------------------------------------------------- */
+
+/* The capture runs start at power-on and their input plays badly, so they
+ * do not get to the later parts of a game. The exploration plays from saved
+ * states. EX_TASKS worker processes each keep a pool of machine states.
+ * A worker takes a state, plays from it with seeded random input that is
+ * similar to a player, and keeps each new state that ran new code or that
+ * has a new combination of slow RAM values (a level and a count of enemies).
+ * One branch in EX_CHANGE first changes some of these values in RAM, so
+ * that the game goes to other levels and modes. The code of such a branch
+ * becomes only guarded translations (flow_op), and its states are not kept.
+ * After a round, the best states of all workers are the start of the next
+ * round. The gap of a round is the count of (address, opcode) pairs that
+ * ran and that had no translation before the round. The exploration ends
+ * after EX_QUIET rounds with a gap of 0. The result depends only on the
+ * seed, not on the count of processes that run at the same time. */
+#define EX_TASKS 16u
+#define EX_QUIET 2u
+#define EX_POOL 400u
+#define EX_MIN 6u        /* rounds before the end is possible: the first rounds do not go deep */
+#define EX_KEEP 10u     /* states that a worker gives to the next round */
+#define EX_BRANCH 900u  /* frames of a branch */
+#define EX_SAMPLE 90u   /* frames between two examinations of the RAM */
+#define EX_GAIN 0.5     /* the smallest gain of a state that the pool keeps */
+#define EX_CHANGE 3u    /* one branch in this count changes RAM values */
+#define EX_SLOW 400u    /* the most slow RAM addresses */
+#define EX_MAP 0x1000000u /* bytes of the map of value pairs */
+
+typedef struct ex_state {
+    uint8_t *snap;
+    sp_xex xex;
+    uint32_t frame;
+    uint32_t visits;
+    uint32_t serial; /* 0, or the order in which this worker found it */
+    double gain;
+} ex_state;
+
+/* The result, for the report. */
+static unsigned ex_rounds;
+static unsigned long ex_gap_last, ex_gap_all, ex_frames;
+static ex_state ex_pool[EX_POOL];
+static unsigned ex_n;
+static uint32_t ex_serial;
+static uint8_t ex_prev[65536];    /* the RAM at the last sample of this branch */
+static uint32_t ex_chg[65536];    /* samples in which the byte changed */
+static uint32_t ex_samples;
+static uint16_t ex_slow[EX_SLOW]; /* game variables: they change, but not frequently */
+static unsigned ex_nslow;
+static uint8_t *ex_map;           /* pairs of values at two slow addresses, by a hash */
+static double ex_new;             /* the sum of all gains of this worker */
+
+static uint32_t ex_rnd(uint32_t *st)
+{
+    *st ^= *st << 13;
+    *st ^= *st >> 17;
+    *st ^= *st << 5;
+    return *st;
+}
+
+static void ex_branch_start(void)
+{
+    memcpy(ex_prev, m.bus.ram, sizeof ex_prev);
+}
+
+static int ex_slow_cmp(const void *x, const void *y)
+{
+    uint32_t a = ex_chg[*(const uint16_t *)x], b = ex_chg[*(const uint16_t *)y];
+    if (a != b)
+        return a < b ? -1 : 1;
+    return *(const uint16_t *)x < *(const uint16_t *)y ? -1 : 1;
+}
+
+/* The slow addresses: a change in at most one of 12 samples, not the stack
+ * and not code. If there are too many, the lowest addresses come first,
+ * because most games have their variables there. */
+static void ex_find_slow(void)
+{
+    unsigned a, top = ram_top();
+    ex_nslow = 0;
+    for (a = 0x80u; a < top && ex_nslow < EX_SLOW; a++)
+        if ((a >> 8) != 1u && ex_chg[a] >= 2u && ex_chg[a] <= ex_samples / 12u && !codebyte[a])
+            ex_slow[ex_nslow++] = (uint16_t)a;
+    qsort(ex_slow, ex_nslow, sizeof ex_slow[0], ex_slow_cmp);
+}
+
+/* The gain of the present state: the count of new value pairs, divided by
+ * the count of slow addresses. One variable with a value that is new for
+ * the present situation gives approximately 1. */
+static double ex_gain(void)
+{
+    unsigned a, i, k, top = ram_top();
+    unsigned long n = 0;
+    double g;
+    ex_samples++;
+    for (a = 0; a < top; a++)
+        if (m.bus.ram[a] != ex_prev[a]) {
+            ex_chg[a]++;
+            ex_prev[a] = m.bus.ram[a];
+        }
+    if (ex_samples < 40u)
+        return 0;
+    if (ex_samples % 40u == 0)
+        ex_find_slow();
+    for (i = 0; i < ex_nslow; i++) {
+        uint32_t hi = ((uint32_t)ex_slow[i] << 8 | m.bus.ram[ex_slow[i]]) * 2654435761u;
+        for (k = 0; k < ex_nslow; k++) {
+            uint32_t h;
+            if (ex_slow[k] <= ex_slow[i])
+                continue;
+            h = (hi ^ ((uint32_t)ex_slow[k] << 8 | m.bus.ram[ex_slow[k]])) * 2246822519u;
+            h ^= h >> 15;
+            h &= EX_MAP * 8u - 1u;
+            if (!((ex_map[h >> 3] >> (h & 7u)) & 1u)) {
+                ex_map[h >> 3] |= (uint8_t)(1u << (h & 7u));
+                n++;
+            }
+        }
+    }
+    g = ex_nslow ? (double)n / ex_nslow : 0;
+    ex_new += g;
+    return g;
+}
+
+/* An address to change. Half of the time a slow address. Else an address
+ * that the game reads as data: a value that selects a level or an object
+ * type can stay the same in all runs. The page comes first, then the
+ * address, so that large graphics tables do not hide the variables. */
+static uint8_t ex_read_map[65536];
+
+static unsigned ex_change_at(uint32_t *rng)
+{
+    unsigned i, a;
+    if (ex_nslow && (ex_rnd(rng) & 1u))
+        return ex_slow[ex_rnd(rng) % ex_nslow];
+    for (i = 0; i < 400u; i++) {
+        unsigned page = ex_rnd(rng) % ((ram_top() + 255u) >> 8), from = ex_rnd(rng) & 0xFFu, k;
+        if (page == 1u)
+            continue;
+        for (k = 0; k < 256u; k++) {
+            a = page << 8 | ((from + k) & 0xFFu);
+            if (ex_read_map[a] && !codebyte[a])
+                return a;
+        }
+    }
+    return ex_nslow ? ex_slow[0] : 0x80u;
+}
+
+/* Changes one to three values: a step, a small value or any value. */
+static void ex_change(uint32_t *rng)
+{
+    unsigned n = 1u + ex_rnd(rng) % 3u;
+    while (n--) {
+        uint8_t *v = &m.bus.ram[ex_change_at(rng)];
+        uint32_t k = ex_rnd(rng) % 4u, x = ex_rnd(rng);
+        *v = (uint8_t)(k == 0 ? *v + 1u : k == 1u ? *v + x % 16u : k == 2u ? x % 40u : x);
+    }
+}
+
+/* The map and the change counts of all earlier rounds. The parent joins the
+ * files of the workers. */
+static int ex_map_file(const char *path, int save)
+{
+    FILE *f = fopen(path, save ? "wb" : "rb");
+    int ok;
+    if (f == NULL)
+        return -1;
+    ok = save ? fwrite(ex_map, EX_MAP, 1, f) == 1 && fwrite(ex_chg, sizeof ex_chg, 1, f) == 1 &&
+                    fwrite(&ex_samples, sizeof ex_samples, 1, f) == 1
+              : fread(ex_map, EX_MAP, 1, f) == 1 && fread(ex_chg, sizeof ex_chg, 1, f) == 1 &&
+                    fread(&ex_samples, sizeof ex_samples, 1, f) == 1;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+/* Joins the map files of the workers into <work>/ex.map. */
+static int ex_join_maps(const char *work)
+{
+    static uint32_t t[65536], sum[65536];
+    static uint8_t part[65536];
+    char path[PATH_CAP + 64];
+    uint8_t *all = (uint8_t *)calloc(EX_MAP, 1);
+    uint32_t ns = 0, nt = 0;
+    unsigned i, a, k;
+    FILE *f;
+    int ok = all != NULL;
+    memset(sum, 0, sizeof sum);
+    for (i = 0; ok && i < EX_TASKS; i++) {
+        snprintf(path, sizeof path, "%s/ex_%u.map", work, i);
+        if ((f = fopen(path, "rb")) == NULL) {
+            ok = 0;
+            break;
+        }
+        for (a = 0; ok && a < EX_MAP; a += (unsigned)sizeof part) {
+            ok = fread(part, sizeof part, 1, f) == 1;
+            for (k = 0; ok && k < sizeof part; k++)
+                all[a + k] |= part[k];
+        }
+        ok = ok && fread(t, sizeof t, 1, f) == 1 && fread(&nt, sizeof nt, 1, f) == 1;
+        fclose(f);
+        remove(path);
+        /* The mean of the workers, so that the counts do not grow by 16 in each round. */
+        for (a = 0; a < 65536u; a++)
+            sum[a] += t[a] / 4u;
+        ns += nt / 4u;
+    }
+    snprintf(path, sizeof path, "%s/ex.map", work);
+    if (ok && (f = fopen(path, "wb")) != NULL) {
+        ok = fwrite(all, EX_MAP, 1, f) == 1 && fwrite(sum, sizeof sum, 1, f) == 1 && fwrite(&ns, sizeof ns, 1, f) == 1;
+        ok = fclose(f) == 0 && ok;
+    } else {
+        ok = 0;
+    }
+    free(all);
+    return ok ? 0 : -1;
+}
+
+static int ex_keep(uint32_t frame, double gain)
+{
+    unsigned i, at = ex_n;
+    ex_state *e;
+    if (ex_n == EX_POOL) {
+        double low = 0;
+        at = 1; /* state 0 is the power-on state and stays */
+        for (i = 1; i < EX_POOL; i++) {
+            double v = ex_pool[i].gain / (1.0 + ex_pool[i].visits);
+            if (i == 1 || v < low) {
+                low = v;
+                at = i;
+            }
+        }
+        if (low > gain)
+            return 0;
+    }
+    e = &ex_pool[at];
+    if (e->snap == NULL && (e->snap = (uint8_t *)malloc(sally_state_size())) == NULL)
+        return -1;
+    if (sally_state_save(&m, e->snap, sally_state_size()) == 0)
+        return -1;
+    e->xex = sp_xex_state;
+    e->frame = frame;
+    e->visits = 0;
+    e->serial = ++ex_serial;
+    e->gain = gain;
+    if (at == ex_n)
+        ex_n++;
+    return 0;
+}
+
+static int ex_load(const ex_state *e)
+{
+    key_point kp;
+    kp.snap = e->snap;
+    kp.xex = e->xex;
+    kp.frame = e->frame;
+    return load_key_point(&kp);
+}
+
+typedef struct ex_player {
+    uint32_t rng;
+    unsigned left, fire, tap, keys;
+    sp_frame_in in;
+} ex_player;
+
+/* The input of one frame: a direction for 0.3 to 2 s with rapid fire, held
+ * fire or no fire, sometimes a pause, a console key or a keyboard key. */
+static void ex_input(ex_player *pl, sp_frame_in *out)
+{
+    static const uint8_t dir[9] = {0, 1, 2, 4, 8, 5, 6, 9, 10};
+    if (pl->left == 0) {
+        uint32_t k = ex_rnd(&pl->rng) % 100u;
+        memset(&pl->in, 0, sizeof pl->in);
+        pl->fire = 0;
+        pl->left = 20u + ex_rnd(&pl->rng) % 100u;
+        if (k < 2u) {
+            pl->in.in.consol = 1;
+            pl->left = 10;
+        } else if (k < 3u) {
+            pl->in.in.consol = (uint8_t)(2u << (ex_rnd(&pl->rng) & 1u));
+            pl->left = 10;
+        } else if (k < 6u) {
+            pl->left *= 3u; /* a pause */
+        } else if (k < 12u && pl->keys) {
+            sp_key_press(ex_rnd(&pl->rng) % SP_KEY_PRESSES, &pl->in.keys, &pl->in.mods);
+            pl->left = 8;
+        } else {
+            pl->in.in.stick[0] = dir[ex_rnd(&pl->rng) % 9u];
+            pl->fire = ex_rnd(&pl->rng) % 4u; /* 0: none, 1: held, 2 and 3: rapid */
+            pl->tap = 4u + ex_rnd(&pl->rng) % 8u;
+        }
+    }
+    pl->left--;
+    pl->in.in.trig[0] = (uint8_t)(pl->fire == 1u || (pl->fire >= 2u && pl->left / pl->tap % 2u == 0));
+    *out = pl->in;
+}
+
+static int ex_write_states(const char *path)
+{
+    /* The latest states that the worker found: they are new for all earlier
+     * rounds and for the worker, thus the farthest. */
+    FILE *f = fopen(path, "wb");
+    unsigned k;
+    int ok = f != NULL;
+    for (k = 0; ok && k < EX_KEEP; k++) {
+        unsigned i, best = 0;
+        for (i = 1; i < ex_n; i++)
+            if (ex_pool[i].serial > 0 && (best == 0 || ex_pool[i].serial > ex_pool[best].serial))
+                best = i;
+        if (best == 0)
+            break;
+        ex_pool[best].serial = 0;
+        ok = fwrite(&ex_pool[best].xex, sizeof(sp_xex), 1, f) == 1 && fwrite(&ex_pool[best].frame, 4, 1, f) == 1 &&
+             fwrite(ex_pool[best].snap, sally_state_size(), 1, f) == 1;
+    }
+    if (f != NULL && fclose(f) != 0)
+        ok = 0;
+    return ok ? 0 : -1;
+}
+
+static int ex_read_states(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    ex_state e;
+    if (f == NULL)
+        return 0;
+    memset(&e, 0, sizeof e);
+    if ((e.snap = (uint8_t *)malloc(sally_state_size())) == NULL) {
+        fclose(f);
+        return -1;
+    }
+    while (ex_n < EX_POOL && fread(&e.xex, sizeof(sp_xex), 1, f) == 1 && fread(&e.frame, 4, 1, f) == 1 &&
+           fread(e.snap, sally_state_size(), 1, f) == 1) {
+        if (ex_load(&e) != 0 || ex_keep(e.frame, 4.0) != 0)
+            break;
+        ex_pool[ex_n - 1u].serial = 0; /* from an earlier round */
+    }
+    free(e.snap);
+    fclose(f);
+    return 0;
+}
+
+static int ex_flow_file(const char *path, int save)
+{
+    static uint8_t t[2][65536][32];
+    FILE *f = fopen(path, save ? "wb" : "rb");
+    int ok;
+    unsigned a, i;
+    if (f == NULL)
+        return -1;
+    if (save) {
+        ok = fwrite(flow_op, sizeof flow_op, 1, f) == 1 && fwrite(patch_op, sizeof patch_op, 1, f) == 1;
+    } else {
+        ok = fread(t, sizeof t, 1, f) == 1;
+        for (a = 0; ok && a < 65536u; a++)
+            for (i = 0; i < 32u; i++) {
+                flow_op[a][i] |= t[0][a][i];
+                patch_op[a][i] |= t[1][a][i];
+            }
+    }
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+static void runs_to_db(sp_capdb *d);
+static int load_images(const char *image, const char **os_path, int os_override);
+static sp_capdb ex_db;
+
+/* A crash: the CPU halted (a KIL opcode), usually after it ran data. The
+ * game would also crash on the original computer, unless the hardware
+ * library has an error. The pairs since the last sample are not code. The
+ * start state of the branch and its input go into <work>/crash_R_I.sprep and
+ * .rec, for `sallyport check-rec --resume` and `play --resume`. */
+static unsigned ex_crashes;
+
+static void ex_crash(const char *work, unsigned long round, unsigned long index, const ex_state *from,
+                     const sp_frame_in *in, unsigned n)
+{
+    char path[PATH_CAP + 64], line[80];
+    static uint8_t buf[SALLY_QUOTA_REPORT];
+    sally_report rep;
+    size_t len;
+    unsigned i;
+    FILE *f;
+    for (i = 0; i < ex_njournal; i++) {
+        unsigned a = ex_journal[i] >> 8, op = ex_journal[i] & 0xFFu, k, any = 0;
+        opset[a][op >> 3] &= (uint8_t)~(1u << (op & 7u));
+        for (k = 0; k < 256u; k++)
+            if ((opset[a][k >> 3] >> (k & 7u)) & 1u) {
+                if (any++ == 0)
+                    opcode[a] = (uint8_t)k;
+            }
+        conflict[a] = any > 1u;
+        if (any == 0) {
+            seen[a] = 0;
+            exec_count[a] = 0;
+            first_frame[a] = 0;
+        }
+    }
+    if (ex_crashes++ > 0)
+        return;
+    memset(&rep, 0, sizeof rep);
+    snprintf(rep.sha256, sizeof rep.sha256, "%s", image_sha);
+    rep.pc = m.cpu.pc;
+    rep.mode = SALLY_REPORT_VERIFY;
+    rep.xex_state = (uint8_t)from->xex.state;
+    rep.xex_next = from->xex.next;
+    rep.xex_run_set = (uint8_t)from->xex.run_set;
+    rep.frame = from->frame;
+    rep.snap = from->snap;
+    rep.snap_len = sally_state_size();
+    len = sally_report_write(&rep, buf, sizeof buf);
+    snprintf(path, sizeof path, "%s/crash_%lu_%lu.sprep", work, round, index);
+    if (len == 0 || (f = fopen(path, "wb")) == NULL)
+        return;
+    (void)fwrite(buf, 1, len, f);
+    fclose(f);
+    snprintf(path, sizeof path, "%s/crash_%lu_%lu.rec", work, round, index);
+    if ((f = fopen(path, "w")) == NULL)
+        return;
+    fprintf(f, "# SallyPort input recording (media/rec.h): frame stick trig consol reset keys mods\n"
+               "# the CPU halted at $%04X, frame %u\n", m.cpu.pc, from->frame + n);
+    for (i = 0; i < n; i++) {
+        sally_rec_state st;
+        if (i > 0 && memcmp(&in[i], &in[i - 1u], sizeof in[i]) == 0)
+            continue;
+        sp_input_to_rec(&in[i], &st);
+        (void)sally_rec_format(from->frame + i, &st, line, sizeof line);
+        fputs(line, f);
+        if (strchr(line, '\n') == NULL)
+            fputc('\n', f);
+    }
+    fclose(f);
+}
+
+/* sallyport explore-worker TASK INDEX: one worker process. TASK is a file
+ * that explore() writes: image, machine, OS image, folder, then numbers. */
+static int explore_worker_main(int argc, char **argv)
+{
+    static char line[4][PATH_CAP];
+    static sp_frame_in log[4u * EX_BRANCH];
+    char path[PATH_CAP + 64];
+    const char *os_path;
+    unsigned long index, frames, seed, round, pal, keys, done = 0, i;
+    int os_override;
+    ex_player pl;
+    FILE *f;
+    if (argc != 4 || (f = fopen(argv[2], "r")) == NULL)
+        return 2;
+    index = strtoul(argv[3], NULL, 10);
+    for (i = 0; i < 4u; i++) {
+        if (fgets(line[i], sizeof line[i], f) == NULL) {
+            fclose(f);
+            return 2;
+        }
+        line[i][strcspn(line[i], "\r\n")] = 0;
+    }
+    if (fscanf(f, "%lu %lu %lu %lu %lu", &frames, &seed, &round, &pal, &keys) != 5) {
+        fclose(f);
+        return 2;
+    }
+    fclose(f);
+    machine_arg = line[1];
+    os_override = line[2][0] != 0;
+    os_path = os_override ? line[2] : NULL;
+    if (load_images(line[0], &os_path, os_override) != 0)
+        return 1;
+    alog.steps = steps;
+    alog.cap = sizeof steps / sizeof steps[0];
+    m.pokey.audio = &alog;
+    if (machine_on(&m, (int)pal, capture_reset) != 0)
+        return 1;
+    sp_xex_start(&sp_xex_state, img_buf, xseg, is_xex ? xex.nseg : 0u);
+    sp_sio_start(&sp_sio_state, is_atr ? &atr : NULL);
+    capturing = 1;
+    data_read = ex_read_map;
+    m.bus.trace = tbuf;
+    m.bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
+    if (ex_keep(0, 1.0) != 0)
+        return 1;
+    if ((ex_map = (uint8_t *)calloc(EX_MAP, 1)) == NULL)
+        return 1;
+    if (round > 0) {
+        snprintf(path, sizeof path, "%s/ex.map", line[3]);
+        if (ex_map_file(path, 0) != 0)
+            return 1;
+    } else {
+        /* The states of the capture runs, from the parent. */
+        snprintf(path, sizeof path, "%s/ex_runs.st", line[3]);
+        if (ex_read_states(path) != 0)
+            return 1;
+    }
+    for (i = 0; round > 0 && i < EX_TASKS; i++) {
+        /* Each worker starts at a different file: the pool can get full. */
+        snprintf(path, sizeof path, "%s/ex%lu_%lu.st", line[3], (round - 1u) & 1u, (i + index) % EX_TASKS);
+        if (ex_read_states(path) != 0)
+            return 1;
+    }
+    memset(&pl, 0, sizeof pl);
+    pl.rng = (uint32_t)(seed * 2654435761u + round * 7919u + index * 104729u) | 1u;
+    pl.keys = (unsigned)keys;
+    while (done < frames) {
+        unsigned at = 0, fr, len = EX_BRANCH;
+        uint32_t frame;
+        double best = -1;
+        unsigned long ops;
+        int change;
+        for (i = 0; i < 5u && ex_n > 1u; i++) {
+            unsigned c = 1u + ex_rnd(&pl.rng) % (ex_n - 1u);
+            double v = ex_pool[c].gain / (1.0 + ex_pool[c].visits);
+            if (v > best) {
+                best = v;
+                at = c;
+            }
+        }
+        /* The power-on state: the first branch, and then some of them, with
+         * more time, because the game must load and start. */
+        if (ex_n == 1u || ex_rnd(&pl.rng) % 24u == 0) {
+            at = 0;
+            len = EX_BRANCH * 4u;
+        }
+        change = at != 0 && ex_rnd(&pl.rng) % EX_CHANGE == 0;
+        if (!change)
+            ex_pool[at].visits++;
+        if (ex_load(&ex_pool[at]) != 0)
+            return 1;
+        frame = ex_pool[at].frame;
+        m.bus.trace = tbuf;
+        m.bus.trace_cap = sizeof tbuf / sizeof tbuf[0];
+        m.pokey.audio = &alog;
+        memset(run_code, 0, sizeof run_code);
+        memset(run_checked, 1, sizeof run_checked);
+        sp_keyuse_run(&keyuse);
+        ram_flow_start();
+        ex_branch_start();
+        if (change) {
+            ex_change(&pl.rng);
+            len = EX_BRANCH / 2u;
+        }
+        changed_run = change;
+        ex_njournal = 0;
+        sp_input_from_machine(&prev_in, &m);
+        pl.left = 0;
+        ops = new_ops;
+        for (fr = 1; fr <= len && done < frames && !m.cpu.halted; fr++, done++) {
+            sp_frame_in cur;
+            cur_frame = frame + fr;
+            ex_input(&pl, &cur);
+            log[fr - 1u] = cur;
+            sp_input_apply(&m, &prev_in, &cur);
+            alog.count = 0;
+            sally_machine_run_frame(&m, run_step);
+            if (fr % RAM_FLOW_FRAMES == 0)
+                ram_flow(&m.bus);
+            if (fr % EX_SAMPLE == 0 && !change) {
+                double g = ex_gain() + (new_ops - ops > 4u ? 4.0 : (double)(new_ops - ops));
+                ops = new_ops;
+                ex_njournal = 0;
+                if (g >= EX_GAIN && ex_keep(frame + fr, g) != 0)
+                    return 1;
+            }
+        }
+        if (m.cpu.halted && !change)
+            ex_crash(line[3], round, index, &ex_pool[at], log, fr - 1u);
+    }
+    changed_run = 0;
+    m.bus.trace = NULL;
+    runs_to_db(&ex_db);
+    snprintf(path, sizeof path, "%s/ex_%lu.db", line[3], index);
+    if (sp_capdb_save(&ex_db, path) != 0)
+        return 1;
+    snprintf(path, sizeof path, "%s/ex_%lu.flow", line[3], index);
+    if (ex_flow_file(path, 1) != 0)
+        return 1;
+    snprintf(path, sizeof path, "%s/ex%lu_%lu.st", line[3], round & 1u, index);
+    if (ex_write_states(path) != 0)
+        return 1;
+    snprintf(path, sizeof path, "%s/ex_%lu.map", line[3], index);
+    if (ex_map_file(path, 1) != 0)
+        return 1;
+    for (i = 1, frames = 0; i < ex_n; i++)
+        if (ex_pool[i].frame > frames)
+            frames = ex_pool[i].frame;
+    printf("explored frames %lu states %u latest %lu new %.0f crashes %u\n", done, ex_n, frames, ex_new, ex_crashes);
+    return 0;
+}
+
+/* A set of tasks, each one process, with a limit on the count at one time. */
+typedef struct par_job {
+    void (*fn)(void *ctx, unsigned i);
+    void *ctx;
+    unsigned n;
+    SDL_AtomicInt next;
+} par_job;
+
+static int SDLCALL par_thread(void *p)
+{
+    par_job *j = (par_job *)p;
+    for (;;) {
+        int i = SDL_AddAtomicInt(&j->next, 1);
+        if ((unsigned)i >= j->n)
+            return 0;
+        j->fn(j->ctx, (unsigned)i);
+    }
+}
+
+static void par_run(void (*fn)(void *ctx, unsigned i), void *ctx, unsigned n)
+{
+    static par_job j;
+    SDL_Thread *th[EX_TASKS];
+    int cores = SDL_GetNumLogicalCPUCores();
+    unsigned nt = cores > 5 ? (unsigned)cores - 4u : 1u, i; /* leaves 4 for the user */
+    if (nt > EX_TASKS)
+        nt = EX_TASKS;
+    if (nt > n)
+        nt = n;
+    j.fn = fn;
+    j.ctx = ctx;
+    j.n = n;
+    SDL_SetAtomicInt(&j.next, 0);
+    for (i = 0; i < nt; i++)
+        th[i] = SDL_CreateThread(par_thread, "task", &j);
+    par_thread(&j); /* all tasks run, also if no thread starts */
+    for (i = 0; i < nt; i++)
+        if (th[i] != NULL)
+            SDL_WaitThread(th[i], NULL);
+}
+
 /* ---- Static control flow in ROM ---------------------------------------- */
 
 static uint16_t queue[65536];
@@ -1043,7 +1819,7 @@ static unsigned rom_scan(const sally_bus *b)
     return added;
 }
 
-/* RAM scan (XEX ports): an instruction at each RAM address of the pages
+/* RAM scan: an instruction at each RAM address of the pages
  * that have captured code or XEX data, from the RAM at the end of the
  * attract run (code that the game moved is there). Pages 0 and 1 are not
  * scanned. The opcode guard of RAM code stops a translation whose opcode is
@@ -1076,6 +1852,39 @@ static unsigned ram_scan(const sally_bus *b)
         seen[a] = 4;
         opcode[a] = ram_snap[a];
         added++;
+    }
+    return added;
+}
+
+/* Adds the opcodes of the RAM flow to the translation. Call it after
+ * write_capture_data: the capture data and the database hold only code that
+ * ran (and the scans). Returns the count of new translations. */
+static unsigned ram_flow_merge(const sally_bus *b)
+{
+    unsigned a, op, added = 0;
+    for (a = 0; a < 65536u; a++) {
+        unsigned known = seen[a] == 1;
+        if (!ram_page(b, a >> 8))
+            continue;
+        for (op = 0; op < 32u; op++)
+            known |= flow_op[a][op];
+        for (op = 0; op < 32u && known; op++)
+            flow_op[a][op] |= patch_op[a][op];
+        for (op = 0; op < 256u; op++) {
+            if (!((flow_op[a][op >> 3] >> (op & 7u)) & 1u))
+                continue;
+            if (!seen[a]) {
+                seen[a] = 5;
+                opcode[a] = (uint8_t)op;
+            } else if (conflict[a] ? (opset[a][op >> 3] >> (op & 7u)) & 1u : opcode[a] == op) {
+                continue; /* has a translation */
+            } else {
+                conflict[a] = 1;
+            }
+            opset[a][opcode[a] >> 3] |= (uint8_t)(1u << (opcode[a] & 7u));
+            opset[a][op >> 3] |= (uint8_t)(1u << (op & 7u));
+            added++;
+        }
     }
     return added;
 }
@@ -1250,6 +2059,20 @@ static void emit_trap_case(FILE *o, unsigned a)
  * next instruction. Returns the count of variants. */
 static unsigned long nvariants; /* translations at variant addresses */
 
+/* A game can write an RTS over an instruction to end a routine early, call
+ * it, and then put the instruction back. The address can come from a table,
+ * so neither the capture nor the RAM flow finds all of these places. Each
+ * page of RAM code has one translation of RTS, and a RAM instruction whose
+ * guard finds an RTS in RAM goes there. */
+#define OP_RTS 0x60u
+static int page_rts; /* 1: the page that emit_page writes uses L_RTS */
+
+static void emit_guard_miss(FILE *o, unsigned a)
+{
+    fprintf(o, "{ if (SP_RAM(0x%04X) == 0x60) goto L_RTS; return -1; }\n", a);
+    page_rts = 1;
+}
+
 static unsigned emit_variants(FILE *o, unsigned p, unsigned a)
 {
     unsigned op, n = 0;
@@ -1268,7 +2091,12 @@ static unsigned emit_variants(FILE *o, unsigned p, unsigned a)
                 sally_cpu_microops((uint8_t)op));
         n++;
     }
-    fprintf(o, "        default: return -1;\n        }\n");
+    fprintf(o, "        default: ");
+    if ((opset[a][OP_RTS >> 3] >> (OP_RTS & 7u)) & 1u)
+        fprintf(o, "return -1;\n");
+    else
+        emit_guard_miss(o, a);
+    fprintf(o, "        }\n");
     nvariants += n;
     return n;
 }
@@ -1277,6 +2105,7 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
 {
     unsigned a, count = 0;
     int rom = b->page_kind[p] == SALLY_PAGE_ROM && !xl_bank_page(p) && !cart_bank_page(p);
+    page_rts = 0;
     fprintf(o, "static int pg_%02X(sally_machine *m, sally_cpu *c, sally_bus *b, uint64_t f0)\n{\n", p);
     fprintf(o, "    for (;;) {\n        switch (c->pc) {\n");
     for (a = p << 8; a < ((p + 1u) << 8); a++) {
@@ -1306,11 +2135,16 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
         if (!rom && (xl_bank_page(p) || cart_bank_page(p)))
             /* XL bank page or XEGS page in ROM mode: back to the
              * dispatcher, which runs the ROM side (pgR_ or pgK_). */
-            fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return 0;\n"
-                       "        if (SP_RAM(0x%04X) != 0x%02X) return -1;\n",
-                    p, a, op);
+            fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return 0;\n", p);
         else if (!rom)
-            fprintf(o, "        if (!SP_IS_RAM(0x%02X) || SP_RAM(0x%04X) != 0x%02X) return -1;\n", p, a, op);
+            fprintf(o, "        if (!SP_IS_RAM(0x%02X)) return -1;\n", p);
+        if (!rom) {
+            fprintf(o, "        if (SP_RAM(0x%04X) != 0x%02X) ", a, op);
+            if (op == OP_RTS)
+                fprintf(o, "return -1;\n");
+            else
+                emit_guard_miss(o, a);
+        }
         fprintf(o, "        SP_C_OPCODE;\n");
         fprintf(o, "        { %s; }\n        if (SP_GEN_STOP) return 0;\n", sally_cpu_microops(op));
         if (op == 0x4C && rom) {
@@ -1335,6 +2169,10 @@ static unsigned emit_page(FILE *o, const sally_bus *b, unsigned p)
                 fprintf(o, "        goto L_%04X;\n", next);
         }
     }
+    if (page_rts)
+        fprintf(o, "    L_RTS: /* an RTS that the game wrote over an instruction */\n        SP_C_OPCODE;\n"
+                   "        { %s; }\n        if (SP_GEN_STOP) return 0;\n        continue;\n",
+                sally_cpu_microops((uint8_t)OP_RTS));
     fprintf(o, "    }\n}\n\n");
     return count;
 }
@@ -1775,7 +2613,7 @@ static int verify_run(const char *exe, run *r, unsigned long frames)
 typedef struct report_info {
     const char *image_path, *out, *target, *os_path;
     int pal, os_override, touch_keyboard, verified, cross;
-    unsigned long frames, rom_seen, ram_seen, rom_flow_added, rom_scan_added, ram_scan_added, conflicts;
+    unsigned long frames, rom_seen, ram_seen, rom_flow_added, rom_scan_added, ram_scan_added, ram_flow_added, conflicts;
     const char *db_path;
     unsigned long db_before, db_after, db_merges;
     const char *key_text;
@@ -1858,6 +2696,9 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     if (machine_xl)
         fprintf(t, "  XL OS ROM side (from the image)   %u (64 pages that port B can switch)\n", xl_rom_count());
     fprintf(t, "  more from the RAM scan            %lu\n", ri->ram_scan_added);
+    fprintf(t, "  more from the RAM flow            %lu\n", ri->ram_flow_added);
+    fprintf(t, "  exploration                       %u rounds, %lu frames, gap %lu in all, %lu in the last round\n",
+            ex_rounds, ex_frames, ex_gap_all, ex_gap_last);
     fprintf(t, "  translated instructions           %u\n", translated);
     fprintf(t, "  blocks                            %lu\n", nblocks);
     fprintf(t, "  RAM addresses with variants       %lu (FR-49), %lu variants in all\n", ri->conflicts, nvariants);
@@ -1927,11 +2768,14 @@ static int write_report(const report_info *ri, const char *txt_path, const char 
     json_str(j, ri->out);
     fprintf(j, ",\n  \"capture\": {\"runs\": %u, \"frames_per_run\": %lu, \"rom_addresses\": %lu, "
                "\"ram_addresses\": %lu, \"rom_flow_added\": %lu, \"rom_scan_added\": %lu, \"ram_scan_added\": %lu, "
+               "\"ram_flow_added\": %lu, "
+               "\"explore_rounds\": %u, \"explore_frames\": %lu, \"explore_gap\": %lu, \"explore_gap_last\": %lu, "
                "\"xl_rom_side\": %u, \"translated_instructions\": %u, "
                "\"blocks\": %lu, \"variant_addresses\": %lu, \"variants\": %lu, "
                "\"code_write_addresses\": %lu, \"indirect_targets\": %lu, \"io_steps\": %lu, "
                "\"db_addresses_before\": %lu, \"db_addresses_after\": %lu, \"db_merges\": %lu, \"db\": ",
             capture_runs(), ri->frames, ri->rom_seen, ri->ram_seen, ri->rom_flow_added, ri->rom_scan_added, ri->ram_scan_added,
+            ri->ram_flow_added, ex_rounds, ex_frames, ex_gap_all, ex_gap_last,
             machine_xl ? xl_rom_count() : 0u, translated, nblocks, ri->conflicts, nvariants,
             ncode_writes, nindirect, io_steps, ri->db_before, ri->db_after, ri->db_merges);
     json_str(j, ri->db_path);
@@ -1987,6 +2831,7 @@ static int usage(void)
             "       sallyport batch FOLDER --out DIR [--jobs N] [--frames N] [--keep]   (FR-05)\n"
             "                      [--rec FILE]... [--frames N] [--random-runs K] [--seed S]\n"
             "                      [--no-rom-scan] [--no-verify] [--resume-capture REPORT] [--device]\n"
+            "                      [--explore-rounds N]\n"
             "                      [--no-keys] [--touch-keyboard] [--no-touch-keyboard]\n"
             "  --target android         an APK for arm64-v8a (FR-07); co-simulation uses a host build\n"
             "  --abi armeabi-v7a        with --target android: an APK for a device with 32-bit Android\n"
@@ -1999,6 +2844,8 @@ static int usage(void)
             "                           gets it if the tool finds that the game reads the keyboard.\n"
             "  --no-keys                no key presses in the capture (FR-59). The port is faster, but a key can\n"
             "                           get to missed code.\n"
+            "  --explore-rounds N  the most rounds of the exploration, which plays from saved states to\n"
+            "                    find more code (default 16, 0: no exploration)\n"
             "  --resume-capture REPORT  capture from the snapshot of a missed-code report (FR-48). Each\n"
             "                           --rec FILE then gives one run from the snapshot, with the frame\n"
             "                           numbers of the report. With no --rec: one run with no input and\n"
@@ -2149,6 +2996,195 @@ static void db_to_capture(const sp_capdb *d)
         exec_count[a] = d->exec_count[a];
         first_frame[a] = d->first_frame[a];
     }
+}
+
+/* ---- Exploration: the parent ------------------------------------------------ */
+
+typedef struct ex_ctx {
+    const char *self, *task;
+    unsigned long latest[EX_TASKS], frames[EX_TASKS];
+    double fresh[EX_TASKS];
+    unsigned crashes[EX_TASKS];
+    int ok[EX_TASKS];
+} ex_ctx;
+
+static void ex_task(void *vctx, unsigned i)
+{
+    ex_ctx *c = (ex_ctx *)vctx;
+    char line[2 * PATH_CAP + 64], buf[2 * PATH_CAP + 72], out[256];
+    unsigned long fr, la;
+    unsigned st;
+    double nw;
+    unsigned cr;
+    FILE *p;
+    c->ok[i] = 0;
+    snprintf(line, sizeof line, "\"%s\" explore-worker \"%s\" %u", c->self, c->task, i);
+    p = open_cmd(line, buf, sizeof buf);
+    if (p == NULL)
+        return;
+    while (fgets(out, sizeof out, p) != NULL)
+        if (sscanf(out, "explored frames %lu states %u latest %lu new %lf crashes %u", &fr, &st, &la, &nw, &cr) == 5) {
+            c->crashes[i] = cr;
+            c->fresh[i] = nw;
+            c->frames[i] = fr;
+            c->latest[i] = la;
+            c->ok[i] = 1;
+        }
+    SP_PCLOSE(p);
+}
+
+/* 1 if the port would have a translation of op at RAM address a, with the
+ * present capture data. scan_page: the pages of the RAM scan. */
+static int ex_known(unsigned a, unsigned op, const uint8_t *scan_page)
+{
+    unsigned i, bit = 1u << (op & 7u), any = 0;
+    if ((opset[a][op >> 3] | flow_op[a][op >> 3]) & bit)
+        return 1;
+    if (scan_page[a >> 8] && !seen[a] && a >= 0x200u && ram_snap[a] == op)
+        return 1;
+    for (i = 0; i < 32u; i++)
+        any |= (unsigned)opset[a][i] | flow_op[a][i];
+    if (any && (patch_op[a][op >> 3] & bit))
+        return 1;
+    return op == 0x60u && (any || (scan_page[a >> 8] && a >= 0x200u));
+}
+
+/* Explores, and merges the captures into d. Returns 0, or -1. */
+static int explore(sp_capdb *d, const char *argv0, const char *image, const char *os_path, int os_override, int pal,
+                   int keys, unsigned long frames, unsigned long seed, unsigned max_rounds, const char *work)
+{
+    static uint8_t page[256];
+    static ex_ctx c;
+    char self[PATH_CAP], task[PATH_CAP + 64], path[PATH_CAP + 64];
+    unsigned round, i, a, op, quiet = 0;
+    if (sp_batch_self_path(argv0, self, sizeof self) != 0 || !sp_batch_cmd_safe(self)) {
+        fprintf(stderr, "sallyport: exploration: the path of the tool is not available\n");
+        return -1;
+    }
+    snprintf(task, sizeof task, "%s/explore.txt", work);
+    c.self = self;
+    c.task = task;
+    {
+        /* The states of the capture runs (save_key_point), latest first. */
+        FILE *f;
+        unsigned long k;
+        snprintf(path, sizeof path, "%s/ex_runs.st", work);
+        if ((f = fopen(path, "wb")) == NULL)
+            return -1;
+        for (k = 0; k < nkey_points; k++) {
+            const key_point *kp = &key_points[nkey_points - 1u - k];
+            if (fwrite(&kp->xex, sizeof(sp_xex), 1, f) != 1 || fwrite(&kp->frame, 4, 1, f) != 1 ||
+                fwrite(kp->snap, sally_state_size(), 1, f) != 1) {
+                fclose(f);
+                return -1;
+            }
+        }
+        if (fclose(f) != 0)
+            return -1;
+    }
+    for (round = 0; round < max_rounds && (quiet < EX_QUIET || round < EX_MIN); round++) {
+        unsigned long gap = 0, latest = 0;
+        unsigned first = 0, first_op = 0;
+        double fresh = 0;
+        unsigned crashes = 0;
+        FILE *f = fopen(task, "w");
+        if (f == NULL)
+            return -1;
+        fprintf(f, "%s\n%s\n%s\n%s\n%lu %lu %u %d %d\n", image, machine_xe ? "130xe" : machine_xl ? "xl" : "800",
+                os_override ? os_path : "", work, frames, seed, round, pal, keys);
+        if (fclose(f) != 0)
+            return -1;
+        par_run(ex_task, &c, EX_TASKS);
+        db_to_capture(d);
+        memset(page, 0, sizeof page);
+        for (a = 0; a < 65536u; a++)
+            if (seen[a] && ram_page(&m.bus, a >> 8))
+                page[a >> 8] = 1;
+        for (i = 0; i < xex.nseg; i++)
+            for (a = xex.seg[i].start; a <= xex.seg[i].end; a++)
+                page[a >> 8] = 1;
+        /* The gap first, against the data before this round. */
+        {
+            static uint8_t found[65536][32];
+            memset(found, 0, sizeof found);
+            for (i = 0; i < EX_TASKS; i++) {
+                const char *err = "";
+                uint8_t set[32];
+                unsigned k;
+                snprintf(path, sizeof path, "%s/ex_%u.db", work, i);
+                if (!c.ok[i] || sp_capdb_load(&ex_db, path, image_sha, os_sha, &err) != 0) {
+                    fprintf(stderr, "sallyport: exploration: worker %u gave no result %s\n", i, err);
+                    return -1;
+                }
+                ex_frames += c.frames[i];
+                fresh += c.fresh[i];
+                crashes += c.crashes[i];
+                if (c.latest[i] > latest)
+                    latest = c.latest[i];
+                for (a = 0; a < 65536u; a++)
+                    if ((ex_db.flags[a] & SP_CAP_SEEN) && ram_page(&m.bus, a >> 8)) {
+                        (void)sp_capdb_opset(&ex_db, a, set);
+                        for (k = 0; k < 32u; k++)
+                            found[a][k] |= set[k];
+                    }
+                sp_capdb_merge(d, &ex_db);
+            }
+            for (a = 0; a < 65536u; a++)
+                for (op = 0; op < 256u; op++)
+                    if (((found[a][op >> 3] >> (op & 7u)) & 1u) && !ex_known(a, op, page)) {
+                        if (gap++ == 0) {
+                            first = a;
+                            first_op = op;
+                        }
+                    }
+        }
+        for (i = 0; i < EX_TASKS; i++) {
+            snprintf(path, sizeof path, "%s/ex_%u.flow", work, i);
+            if (ex_flow_file(path, 0) != 0)
+                return -1;
+        }
+        if (ex_join_maps(work) != 0)
+            return -1;
+        db_to_capture(d);
+        ex_rounds++;
+        ex_gap_last = gap;
+        ex_gap_all += gap;
+        quiet = gap ? 0 : quiet + 1u;
+        printf("exploration round %u: latest frame %lu, new states %.0f, gap %lu", round + 1u, latest, fresh, gap);
+        if (gap)
+            printf(" (first $%04X opcode $%02X)", first, first_op);
+        if (crashes)
+            printf(", %u crashes of the game", crashes);
+        printf(", %u instruction addresses\n", sp_capdb_seen(d));
+        fflush(stdout);
+    }
+    for (i = 0; i < EX_TASKS; i++) { /* the states are large */
+        snprintf(path, sizeof path, "%s/ex0_%u.st", work, i);
+        remove(path);
+        snprintf(path, sizeof path, "%s/ex1_%u.st", work, i);
+        remove(path);
+        snprintf(path, sizeof path, "%s/ex_%u.flow", work, i);
+        remove(path);
+    }
+    snprintf(path, sizeof path, "%s/ex.map", work);
+    remove(path);
+    snprintf(path, sizeof path, "%s/ex_runs.st", work);
+    remove(path);
+    if (quiet < EX_QUIET && max_rounds)
+        warn("the exploration still found new code near its end: more code is probable (--explore-rounds)");
+    return 0;
+}
+
+/* The co-simulation runs, at the same time. */
+typedef struct cosim_ctx {
+    const char *exe;
+    unsigned long frames;
+} cosim_ctx;
+
+static void cosim_task(void *vctx, unsigned i)
+{
+    const cosim_ctx *c = (const cosim_ctx *)vctx;
+    verify_run(c->exe, &runs[i], c->frames);
 }
 
 /* <folder of out>/.sallyport-capture/<image SHA-256>.db. Makes the folder. */
@@ -2862,6 +3898,8 @@ int main(int argc, char **argv)
     desk_os os = HOST_OS;
     int android_target, device = 0, device_ok = 1, touch_keyboard = -1; /* -1: the tool selects */
     int keys_on = 1;
+    unsigned explore_rounds = 16;
+    char image_abs[PATH_CAP];
     unsigned key_run = MAX_RUNS;
     char key_text[200];
     char host_exe[PATH_CAP + 64], why[300];
@@ -2870,7 +3908,7 @@ int main(int argc, char **argv)
     const char *db_err = "";
     unsigned long db_before;
     report_info ri;
-    unsigned long added, scanned = 0, ram_scanned = 0, conflicts = 0, rom_seen = 0, ram_seen = 0;
+    unsigned long added, scanned = 0, ram_scanned = 0, ram_flowed = 0, conflicts = 0, rom_seen = 0, ram_seen = 0;
     unsigned a;
     int k;
 
@@ -2878,6 +3916,8 @@ int main(int argc, char **argv)
         printf("sallyport %s\n", SP_SALLY_VERSION); /* from project() in CMakeLists.txt */
         return 0;
     }
+    if (argc >= 2 && strcmp(argv[1], "explore-worker") == 0)
+        return explore_worker_main(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "play") == 0)
         return play_main(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "check-rec") == 0)
@@ -2945,6 +3985,8 @@ int main(int argc, char **argv)
             touch_keyboard = 0;
         else if (!strcmp(argv[k], "--no-keys"))
             keys_on = 0;
+        else if (!strcmp(argv[k], "--explore-rounds") && k + 1 < argc)
+            explore_rounds = (unsigned)strtoul(argv[++k], NULL, 10);
         else if (!strcmp(argv[k], "--no-verify"))
             verify = 0;
         else if (!strcmp(argv[k], "--resume-capture") && k + 1 < argc)
@@ -3120,6 +4162,10 @@ int main(int argc, char **argv)
         add_run("all keys 1", path, 1);
     }
 
+    if (make_abs(image, image_abs, sizeof image_abs) != 0) {
+        fprintf(stderr, "sallyport: the image path is too long\n");
+        return 2;
+    }
     printf("capture: %u runs of %lu frames\n", capture_runs(), frames);
     fflush(stdout);
     for (i = 0; i < nruns; i++) {
@@ -3170,6 +4216,9 @@ int main(int argc, char **argv)
     runs_to_db(&run_db);
     sp_capdb_merge(&db, &run_db);
     db_to_capture(&db);
+    if (explore_rounds && explore(&db, argv[0], image_abs, os_path, os_override, pal,
+                                  keys_on && (keyuse.kinds || scan_hits), 4u * frames, seed, explore_rounds, work) != 0)
+        return 1;
     if (sp_capdb_save(&db, db_path) != 0) {
         fprintf(stderr, "sallyport: cannot write the capture database %s\n", db_path);
         return 1;
@@ -3177,7 +4226,7 @@ int main(int argc, char **argv)
     added = rom_flow(&m.bus);
     if (scan)
         scanned = rom_scan(&m.bus);
-    if (scan && is_xex)
+    if (scan)
         ram_scanned = ram_scan(&m.bus);
     for (a = 0; a < 65536u; a++) {
         if (seen[a] == 1 && m.bus.page_kind[a >> 8] == SALLY_PAGE_ROM)
@@ -3200,6 +4249,10 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/capture.txt", work);
     if (write_capture_data(path))
         return 1;
+    if (scan) {
+        ram_flowed = ram_flow_merge(&m.bus);
+        printf("%lu more from the RAM flow\n", ram_flowed);
+    }
     snprintf(gen_c, sizeof gen_c, "%s/game.c", work);
     snprintf(rsp, sizeof rsp, "%s/link.rsp", work);
     if (generate(gen_c, pal))
@@ -3237,8 +4290,13 @@ int main(int argc, char **argv)
     if (verify) {
         printf("co-simulation (TC-04): %u runs\n", nruns);
         fflush(stdout);
+        {
+            cosim_ctx cc;
+            cc.exe = host_exe;
+            cc.frames = frames;
+            par_run(cosim_task, &cc, nruns);
+        }
         for (i = 0; i < nruns; i++) {
-            verify_run(host_exe, &runs[i], frames);
             printf("  %-24s %s\n", runs[i].name, runs[i].result);
             if (strcmp(runs[i].result, "same") != 0)
                 cosim_ok = 0;
@@ -3287,6 +4345,7 @@ int main(int argc, char **argv)
     ri.rom_flow_added = added;
     ri.rom_scan_added = scanned;
     ri.ram_scan_added = ram_scanned;
+    ri.ram_flow_added = ram_flowed;
     ri.conflicts = conflicts;
     ri.db_path = db_path;
     ri.db_before = db_before;

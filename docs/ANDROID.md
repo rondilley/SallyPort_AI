@@ -107,7 +107,7 @@ The tool does these steps:
 3. It builds the APK with the NDK compiler, and signs it with the local key.
 4. With `--device`, it runs the same checks on the device with a program that has no window (TC-33).
 
-The Gridrunner port took 8 minutes on the owner's Linux computer before the key presses (2026-12-15). A game that reads keys takes longer: 13 ports, 7 at the same time, took approximately 75 minutes (2026-12-16). Keep the device connected until the command stops.
+The Gridrunner port took 8 minutes on the owner's Linux computer before the key presses (2026-12-15). A game that reads keys takes longer: 13 ports, 7 at the same time, took approximately 75 minutes (2026-12-16). These ports had no exploration. With it, the Bosconian port took 63 minutes on the Windows computer (2026-12-23). Keep the device connected until the command stops.
 
 The port is good when the last lines are these, and the exit code is 0:
 
@@ -127,6 +127,7 @@ These checks do not start the app. Thus, always do section 5 also.
 | `--serial <id>` | With `--device`: selects the device by its adb serial number. It is necessary if two devices are connected. |
 | `--device` | Runs each check on the device that adb finds. Without it, the tool makes the APK with no device connected. |
 | `--touch-keyboard`, `--no-touch-keyboard` | Gives the game a KEYS button, which opens an Atari keyboard, or removes it. With no option, the tool gives it to each game that reads the keyboard (section 7). |
+| `--explore-rounds N` | The maximum number of exploration cycles (default 16). With 0, the port is faster, but the code of subsequent levels can then stop the game. |
 | `--no-keys` | No key presses in the capture. The port is faster, but a key can then stop the game. |
 | `--rec <file>` | Adds an input recording to the capture. You can give this option more than one time. |
 | `--out <file>.apk` | The output file. Its name is also the name of the app on the device. The tool makes the folder if it is not there. |
@@ -305,7 +306,7 @@ The Android target first operated on Windows 11 (2026-12-13). The port command i
 
 The `build/android/` folder of one OS does not operate on the other OS. If you move the repository from Windows to Linux, move `build/android/sdl3` and `build/android/sdl3-build` away. Then build them again. Keep the signing key.
 
-The touch keyboard and the new button layout of 2026-12-14 were not built on Windows at this time.
+The Bosconian APK of 2026-12-23 is the first one from Windows with the exploration. The tool gave it the KEYS button.
 
 ## 10. Games on the projector
 
@@ -336,3 +337,5 @@ Known limits:
 - Keys that showed an effect on the tablet: Space stops and continues Asteroids, Galaxian and Gridrunner. Esc does this in Super Zaxxon and Spy Vs Spy. `*` changes the number of players in Xevious. Star Raiders reacts to its keys.
 - No effect was seen on the tablet at this time in Boulder Dash, Bruce Lee, Choplifter, Defender, Mercenary and Miner 2049er. The tests of these games were short or had no key that is known.
 - The Ms. Pac-Man port uses AltirraOS.
+
+On 2026-12-23, TC-04 and TC-33 gave a pass for Bosconian (XEX, `--machine xl`), 12 of 12 runs each. The 12 runs on the SM-X400 took 100 seconds, four at a time. The APK is installed. The tablet was locked at the start of the app, so its picture, sound and speed have no test at this time.
