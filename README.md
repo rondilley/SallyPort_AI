@@ -212,7 +212,7 @@ build/zig-linux-release/tool/sallyport port "<image>" --target android --device 
 "$ANDROID_HOME/platform-tools/adb" install -r <folder>/game.apk
 ```
 
-`--device` does the checks on the device also. The tool finds out if the game reads the keyboard. If it does, the app gets an Atari keyboard on the screen. Windows and Linux ports use the keyboard of the computer. On the device, a connected keyboard removes the keyboard on the screen, and a connected game controller removes the touch joystick and fire (FR-56a).
+`--device` does the checks on the device also. The tool finds out if the game reads the keyboard. If it does, the app gets an Atari keyboard on the screen. Windows and Linux ports use the keyboard of the computer. On the device, a connected keyboard or game controller hides all touch controls, and the picture uses the full screen (FR-56a).
 
 ### What the port command does
 

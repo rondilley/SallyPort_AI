@@ -3,7 +3,7 @@
  * FR-56): the layout on a tablet and a phone, the 8 stick directions, the
  * dead zone, the center that follows a far drag, fire, the console keys,
  * several fingers, fingers on the picture, the exit button and the keyboard,
- * and a real keyboard or controller that removes a control (FR-56a).
+ * and a real keyboard or controller that hides all controls (FR-56a).
  */
 #include <stdio.h>
 #include <string.h>
@@ -365,91 +365,98 @@ static void test_keyboard(void)
     CHECK(!t.kbd_open && frames_with(&t, 10, -1, 0) == 10);
 }
 
-/* FR-56a: a real controller removes the stick and fire, a real keyboard
- * removes the KEYS button and the touch keyboard. */
+/* FR-56a: no controls, and the picture is as large as the output permits. */
+static void check_hidden(const sp_touch *t, float w, float h)
+{
+    float pw = h * PIC_ASPECT < w ? h * PIC_ASPECT : w;
+    uint8_t s, tr, c, r;
+    unsigned i;
+    CHECK(t->hidden && !t->kbd_open && !t->kbd_have && t->kbd_btn.w == 0 && t->kbd.h == 0);
+    CHECK(t->picture.w > pw - 0.5f && t->picture.w < pw + 0.5f);
+    CHECK(t->picture.h > pw / PIC_ASPECT - 0.5f && t->picture.h < pw / PIC_ASPECT + 0.5f);
+    CHECK(t->picture.x > (w - pw) / 2 - 0.5f && t->picture.x < (w - pw) / 2 + 0.5f);
+    CHECK(t->picture.y > -0.5f && t->picture.y + t->picture.h < h + 0.5f);
+    state(t, &s, &tr, &c, &r);
+    CHECK(s == 0 && tr == 0 && c == 0 && r == 0 && !sp_touch_exit_down(t));
+    for (i = 0; i < SP_TOUCH_FINGERS; i++)
+        CHECK(t->f[i].role == SP_ROLE_NONE);
+}
+
+/* FR-56a: a real keyboard or controller hides all controls. */
 static void test_devices(void)
 {
+    static const float sizes[][2] = {{2112, 1320}, {2400, 1080}, {1280, 720}, {1000, 1000}};
+    static const int devs[][2] = {{1, 0}, {0, 1}, {1, 1}};
     uint8_t s, tr, c, r;
-    sp_touch t;
-    sp_rect btn, pic;
-    const sp_rect *start;
-    sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 1);
-    CHECK(t.stick_have && t.kbd_have && t.kbd_btn.w > 0);
-    btn = t.kbd_btn;
-    pic = t.picture;
-    start = &t.buttons[SP_TB_START];
+    sp_touch t, shown;
+    unsigned i, d;
+    for (i = 0; i < 4; i++) {
+        for (d = 0; d < 3; d++) {
+            float w = sizes[i][0], h = sizes[i][1];
+            const sp_rect *start = &t.buttons[SP_TB_START];
+            sp_touch_layout(&t, w, h, PIC_ASPECT, 1);
+            shown = t;
+            CHECK(!t.hidden && t.kbd_have);
+            /* The device comes while fingers are down on the controls. */
+            sp_touch_down(&t, 1, t.stick_cx, t.stick_cy);
+            sp_touch_move(&t, 1, t.stick_cx + t.stick_r, t.stick_cy);
+            sp_touch_down(&t, 2, t.fire_cx, t.fire_cy);
+            sp_touch_down(&t, 3, start->x + start->w / 2, start->y + start->h / 2);
+            sp_touch_down(&t, 4, t.exit_btn.x + t.exit_btn.w / 2, t.exit_btn.y + t.exit_btn.h / 2);
+            state(&t, &s, &tr, &c, &r);
+            CHECK(s == 8 && tr == 1 && c == 1 && sp_touch_exit_down(&t));
+            sp_touch_devices(&t, devs[d][0], devs[d][1]);
+            check_hidden(&t, w, h);
+            CHECK(t.picture.w >= shown.picture.w);
+            /* The fingers come up: no exit. New fingers have no function. */
+            sp_touch_up(&t, 1);
+            sp_touch_up(&t, 2);
+            sp_touch_up(&t, 3);
+            CHECK(!sp_touch_up(&t, 4));
+            sp_touch_down(&t, 5, t.stick_cx, t.stick_cy);
+            sp_touch_down(&t, 6, t.fire_cx, t.fire_cy);
+            sp_touch_down(&t, 7, start->x + start->w / 2, start->y + start->h / 2);
+            sp_touch_down(&t, 8, shown.kbd_btn.x + 1, shown.kbd_btn.y + 1);
+            sp_touch_down(&t, 9, t.exit_btn.x + t.exit_btn.w / 2, t.exit_btn.y + t.exit_btn.h / 2);
+            check_hidden(&t, w, h);
+            CHECK(!sp_touch_up(&t, 9));
+            /* The device goes away: the same layout as before, and it operates. */
+            sp_touch_devices(&t, 0, 0);
+            CHECK(!t.hidden && t.kbd_have);
+            CHECK(memcmp(&t.picture, &shown.picture, sizeof t.picture) == 0);
+            CHECK(memcmp(&t.kbd_btn, &shown.kbd_btn, sizeof t.kbd_btn) == 0);
+            sp_touch_down(&t, 1, t.stick_cx, t.stick_cy);
+            sp_touch_move(&t, 1, t.stick_cx, t.stick_cy - t.stick_r);
+            sp_touch_down(&t, 2, t.fire_cx, t.fire_cy);
+            state(&t, &s, &tr, &c, &r);
+            CHECK(s == 1 && tr == 1);
+        }
+    }
 
-    /* A controller comes while the stick and fire fingers are down. */
-    sp_touch_down(&t, 1, t.stick_cx, t.stick_cy);
-    sp_touch_move(&t, 1, t.stick_cx + t.stick_r, t.stick_cy);
-    sp_touch_down(&t, 2, t.fire_cx, t.fire_cy);
-    state(&t, &s, &tr, &c, &r);
-    CHECK(s == 8 && tr == 1);
-    sp_touch_devices(&t, 0, 1);
-    state(&t, &s, &tr, &c, &r);
-    CHECK(!t.stick_have && s == 0 && tr == 0 && sp_touch_stick_finger(&t) == NULL);
-    sp_touch_up(&t, 1);
-    sp_touch_up(&t, 2);
-    /* The panels have no stick and fire, but the console keys and the KEYS button stay. */
-    sp_touch_down(&t, 3, t.stick_cx, t.stick_cy);
-    sp_touch_down(&t, 4, t.fire_cx, t.fire_cy);
-    sp_touch_down(&t, 5, start->x + start->w / 2, start->y + start->h / 2);
-    state(&t, &s, &tr, &c, &r);
-    CHECK(s == 0 && tr == 0 && c == 1);
-    CHECK(t.kbd_have && t.kbd_btn.w > 0);
-    sp_touch_up(&t, 3);
-    sp_touch_up(&t, 4);
-    sp_touch_up(&t, 5);
-    /* A new layout (a resize) shows the stick until the caller sets the devices again. */
+    /* A device comes while the touch keyboard is open and a key is down: the
+     * key plays to its end, then no key. */
     sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 1);
-    CHECK(t.stick_have);
-    sp_touch_devices(&t, 0, 1);
-    CHECK(!t.stick_have);
-    /* The controller goes away: the stick and fire operate again. */
-    sp_touch_devices(&t, 0, 0);
-    sp_touch_down(&t, 6, t.stick_cx, t.stick_cy);
-    sp_touch_move(&t, 6, t.stick_cx, t.stick_cy - t.stick_r);
-    sp_touch_down(&t, 7, t.fire_cx, t.fire_cy);
-    state(&t, &s, &tr, &c, &r);
-    CHECK(t.stick_have && s == 1 && tr == 1);
-    sp_touch_up(&t, 6);
-    sp_touch_up(&t, 7);
-
-    /* A keyboard comes while the touch keyboard is open and a key is down. */
     open_kbd(&t);
     CHECK(t.kbd_open);
     key_down(&t, 8, "F");
-    sp_touch_devices(&t, 1, 0);
-    CHECK(!t.kbd_open && !t.kbd_have && t.kbd_btn.w == 0 && t.kbd.h == 0);
-    CHECK(t.picture.h == pic.h && t.picture.x == pic.x);
-    sp_touch_up(&t, 8);
-    /* The key that was down plays to its end, then no key. */
+    sp_touch_devices(&t, 0, 1);
+    check_hidden(&t, 2112, 1320);
     frames_with(&t, SP_TK_HOLD + SP_TK_GAP, -1, 0);
     CHECK(frames_with(&t, 10, -1, 0) == 10);
-    /* A tap where the KEYS button was does not open the keyboard. */
-    sp_touch_down(&t, 9, btn.x + btn.w / 2, btn.y + btn.h / 2);
-    sp_touch_up(&t, 9);
-    CHECK(!t.kbd_open);
-    CHECK(t.stick_have);
-    /* The keyboard goes away: the KEYS button comes back at its position. */
-    sp_touch_devices(&t, 0, 0);
-    CHECK(t.kbd_have && t.kbd_btn.x == btn.x && t.kbd_btn.y == btn.y && t.kbd_btn.w == btn.w);
-    open_kbd(&t);
-    CHECK(t.kbd_open);
-    /* Both devices. */
-    sp_touch_devices(&t, 1, 1);
-    CHECK(!t.kbd_open && !t.kbd_have && !t.stick_have);
-    CHECK(t.buttons[SP_TB_START].w > 0 && t.exit_btn.w > 0);
 
-    /* A game with no keyboard does not get the KEYS button when the keyboard goes away. */
+    /* A new layout shows the controls until the caller sets the devices again. */
+    sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 1);
+    CHECK(!t.hidden);
+
+    /* A game with no keyboard does not get the KEYS button when the device goes away. */
     sp_touch_layout(&t, 2112, 1320, PIC_ASPECT, 0);
     sp_touch_devices(&t, 1, 0);
     sp_touch_devices(&t, 0, 0);
     CHECK(!t.kbd_have && t.kbd_btn.w == 0);
     /* With no layout (no output size), the call changes no rectangle. */
     sp_touch_layout(&t, 0, 0, PIC_ASPECT, 1);
-    sp_touch_devices(&t, 0, 0);
-    CHECK(t.kbd_btn.w == 0);
+    sp_touch_devices(&t, 0, 1);
+    CHECK(t.kbd_btn.w == 0 && t.picture.w == 0);
 }
 
 int main(void)

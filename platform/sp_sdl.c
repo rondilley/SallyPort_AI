@@ -30,10 +30,10 @@
  * with the first touch.
  * Real devices on Android (FR-56a): SallyActivity.java finds a connected
  * keyboard and a connected game controller or joystick (USB, Bluetooth or
- * a network input device). A controller removes the touch stick and fire,
- * and a keyboard removes the touch keyboard. This layer reads the result
- * four times in each second, so that a device that comes or goes during
- * the game changes the controls.
+ * a network input device). Each of them hides all touch controls, and the
+ * picture gets the full screen. This layer reads the result four times in
+ * each second, so that a device that comes or goes during the game changes
+ * the controls. Back, held for 1.5 seconds, closes the game (FR-56b).
  */
 #include <math.h>
 #include <stdio.h>
@@ -189,8 +189,9 @@ static int android_input_devices(void)
     return bits & (DEV_KEYBOARD | DEV_CONTROLLER | DEV_NO_TOUCH);
 }
 
-/* FR-56b: with no touchscreen there is no exit button. Back (also on a TV
- * remote) held for this time closes the game. Returns 1 to close it. */
+/* FR-56b: with no touchscreen, or with a controller (FR-56a), there is no
+ * exit button. Back (also on a TV remote) held for this time closes the game.
+ * Returns 1 to close it. */
 #define BACK_EXIT_NS 1500000000ull
 static int back_held(void)
 {
@@ -509,7 +510,7 @@ static void draw_touch(SDL_Renderer *ren, int trig, uint8_t consol, int reset)
         ky = cy + dy;
     }
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-    if (touch.stick_have) { /* FR-56a: no stick and fire with a real controller */
+    {
         SDL_FRect fr = {touch.fire_cx - touch.fire_r, touch.fire_cy - touch.fire_r * 0.5f, touch.fire_r * 2.0f,
                         touch.fire_r};
         fill_circle(ren, cx, cy, touch.stick_r, base);
@@ -834,7 +835,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
         }
 #endif
 #ifdef SDL_PLATFORM_ANDROID
-        if ((touch_devs & DEV_NO_TOUCH) && back_held())
+        if ((touch_devs & (DEV_NO_TOUCH | DEV_CONTROLLER)) && back_held())
             break;
 #endif
         if (paused || background || (!focused && pause_on_focus_loss)) {
@@ -903,7 +904,7 @@ int sp_platform_main(sally_machine *m, const char *title, int pause_on_focus_los
             SDL_RenderTexture(ren, tex, NULL, &dst);
             if (crt)
                 draw_scanlines(ren, dst);
-            if (touch_on) {
+            if (touch_on && !touch.hidden) {
                 uint8_t ts, tt, tc, tr;
                 sp_touch_state(&touch, &ts, &tt, &tc, &tr);
                 draw_touch(ren, tt, tc, tr);

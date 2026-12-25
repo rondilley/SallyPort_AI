@@ -190,10 +190,12 @@ The game runs in landscape. The controls are on the two sides of the picture. A 
 
 You can connect a keyboard or a game controller to the device with USB or Bluetooth (FR-56a):
 
-- With a game controller or joystick, the touch joystick and FIRE are not shown. Use the controller.
+- With a keyboard, a game controller or a joystick, no touch controls are shown. The picture uses the full height of the screen. A tap on the screen has no function.
+- The picture keeps its correct shape. Thus a wide screen has black areas on the left and right of the picture.
+- The controller buttons are the same as in the table for a TV or a projector. To close the game, hold Back for 1.5 seconds.
 - You can use more than one controller at the same time. All of them control the Atari joystick 1.
-- With a keyboard, the KEYS button and the touch keyboard are not shown. Use the keyboard. The keys are the same as on Windows and Linux (refer to the README).
-- The console keys and [X] stay.
+- The keys of a keyboard are the same as on Windows and Linux (refer to the README). Esc closes the game.
+- A controller has no Reset key and no Atari keyboard. For these, connect a keyboard also, or disconnect the controller.
 - You can connect or disconnect a device during the game. The controls change in less than one second.
 
 ### A TV or a projector
@@ -339,3 +341,5 @@ Known limits:
 - The Ms. Pac-Man port uses AltirraOS.
 
 On 2026-12-23, TC-04 and TC-33 gave a pass for Bosconian (XEX, `--machine xl`), 12 of 12 runs each. The 12 runs on the SM-X400 took 100 seconds, four at a time. The APK is installed. The tablet was locked at the start of the app, so its picture, sound and speed have no test at this time.
+
+On 2026-12-24, a new port of the five cartridge games gave new APKs on the Windows computer. These APKs have the exploration and the rule of 2026-12-24 for the touch controls (section 6). TC-04 and TC-33 gave a pass for each game. The tablet has these APKs. No person did a play test of these APKs at this time. The XEX games in the table do not have this rule until a new port.

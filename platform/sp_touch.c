@@ -55,10 +55,11 @@ static float min2(float a, float b)
 }
 
 /* The picture and the keyboard, between the panels. The panels do not
- * change when the keyboard opens, so the stick and fire fingers stay. */
+ * change when the keyboard opens, so the stick and fire fingers stay. With
+ * hidden controls, the picture uses the full output. */
 static void place_center(sp_touch *t)
 {
-    float avail_w = t->right.x - t->left.w, pic_h = t->out_h, x[5] = {0}, unit, rh;
+    float avail_w = t->hidden ? t->out_w : t->right.x - t->left.w, pic_h = t->out_h, x[5] = {0}, unit, rh;
     unsigned i;
     memset(&t->kbd, 0, sizeof t->kbd);
     if (t->kbd_open) {
@@ -93,11 +94,11 @@ static void place_center(sp_touch *t)
 }
 
 /* The KEYS button, at the top left corner, if the game has the keyboard and
- * no real keyboard is connected. */
+ * the controls are shown. */
 static void place_kbd_btn(sp_touch *t)
 {
     memset(&t->kbd_btn, 0, sizeof t->kbd_btn);
-    t->kbd_have = t->kbd_game && !t->dev_keyboard;
+    t->kbd_have = t->kbd_game && !t->hidden;
     if (t->kbd_have) {
         t->kbd_btn.x = t->btn_gap;
         t->kbd_btn.y = t->btn_gap;
@@ -111,7 +112,6 @@ void sp_touch_layout(sp_touch *t, float out_w, float out_h, float pic_aspect, in
     float avail_w, pw, bh, gap, side;
     unsigned i;
     memset(t, 0, sizeof *t);
-    t->stick_have = 1;
     t->out_w = out_w;
     t->out_h = out_h;
     if (out_w <= 0.0f || out_h <= 0.0f || pic_aspect <= 0.0f)
@@ -244,18 +244,18 @@ static void toggle_keyboard(sp_touch *t)
 void sp_touch_devices(sp_touch *t, int keyboard, int controller)
 {
     unsigned i;
-    t->dev_keyboard = keyboard != 0;
-    t->dev_controller = controller != 0;
-    t->stick_have = !t->dev_controller;
-    if (!t->stick_have) {
+    t->hidden = keyboard || controller;
+    if (t->hidden) {
+        if (t->kbd_open)
+            toggle_keyboard(t);
         for (i = 0; i < SP_TOUCH_FINGERS; i++)
-            if (t->f[i].role == SP_ROLE_STICK || t->f[i].role == SP_ROLE_FIRE)
+            if (t->f[i].role != SP_ROLE_NONE)
                 drop_finger(t, &t->f[i]);
     }
-    if (t->dev_keyboard && t->kbd_open)
-        toggle_keyboard(t); /* close it: the picture gets its full size */
-    if (t->out_w > 0.0f)
+    if (t->pic_aspect > 0.0f) { /* there is a layout */
+        place_center(t);
         place_kbd_btn(t);
+    }
 }
 
 void sp_touch_key_frame(sp_touch *t, int *code, uint8_t *mods)
@@ -300,6 +300,8 @@ void sp_touch_down(sp_touch *t, uint64_t id, float x, float y)
     sp_touch_finger *f = find(t, id);
     unsigned i;
     int role = SP_ROLE_NONE, button = 0;
+    if (t->hidden)
+        return;
     for (i = 0; i < SP_TB_COUNT; i++) {
         if (inside(&t->buttons[i], x, y)) {
             role = SP_ROLE_BUTTON;
@@ -319,8 +321,6 @@ void sp_touch_down(sp_touch *t, uint64_t id, float x, float y)
         }
     }
     if (role == SP_ROLE_NONE) {
-        if (!t->stick_have)
-            return; /* a real controller: the panels have no stick and fire */
         if (inside(&t->left, x, y))
             role = SP_ROLE_STICK;
         else if (inside(&t->right, x, y))

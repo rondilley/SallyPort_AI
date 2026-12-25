@@ -575,7 +575,7 @@ The AltirraOS and Altirra BASIC notices are in the same about text.
   - It does not use a virtual device (id -1 or `isVirtual`).
   - A keyboard has the keyboard source and the type `KEYBOARD_TYPE_ALPHABETIC`. The buttons of the tablet (power, volume, touch screen, pen) are not alphabetic.
   - A controller has the gamepad source, or the joystick source and is not an alphabetic keyboard. The Bluetooth keyboard of the owner (AK820) has the sources `KEYBOARD | DPAD | MOUSE | JOYSTICK`, and it is a keyboard.
-  - An `InputDeviceListener` updates the result. `sp_sdl.c` reads it through JNI four times in each second, and calls `sp_touch_devices`. A controller removes the stick and fire, and a keyboard removes the KEYS button and closes the touch keyboard.
+  - An `InputDeviceListener` updates the result. `sp_sdl.c` reads it through JNI four times in each second, and calls `sp_touch_devices`. From 2026-12-24, each keyboard or controller hides all touch controls, and `sp_touch.c` gives the picture the full output. A finger then has no function. With a controller, Back held for 1.5 seconds closes the game, because the exit button is not on the screen.
   - SDL3 also gives a gamepad mapping to the AK820, thus the first gamepad is possibly not the game controller. `sp_sdl.c` opens a maximum of 8 gamepads and 8 other joysticks, and the input is the OR of all of them.
 
 **How it can be incorrect.** The SDL render API possibly does not give exact integer scaling with aspect correction on all drivers. **Mitigation:** render to an intermediate texture at an integer scale. Then do one last aspect-correct scale with linear filtering. Do a test on the two OSes at v0.2.

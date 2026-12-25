@@ -5,9 +5,9 @@
  * The SDL3 default loads "SDL3" and then "main". This class loads only
  * "main", which holds SDL3, the runtime, libsally and the translated code.
  *
- * FR-56a: the class also finds the real input devices. A real keyboard
- * removes the touch keyboard, and a real game controller or joystick removes
- * the touch stick and fire (platform/sp_sdl.c reads sallyInputDevices). The
+ * FR-56a: the class also finds the real input devices. A real keyboard,
+ * game controller or joystick hides all touch controls, and the picture gets
+ * the full screen (platform/sp_sdl.c reads sallyInputDevices). The
  * devices can be USB, Bluetooth or network input devices: Android shows
  * each one as an InputDevice. A listener updates the result when a device
  * comes, goes or changes.
